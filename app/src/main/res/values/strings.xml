@@ -199,6 +199,9 @@ How to translate with transifex:
     <string name="nc_select_an_account">Select an account</string>
     <string name="nc_account_chooser_add_account">Add account</string>
     <string name="nc_account_chooser_active_user">Active user</string>
+    <!-- Actions of an account in the list of accounts, for screen readers -->
+    <string name="nc_account_move_up">Move up</string>
+    <string name="nc_account_move_down">Move down</string>
 
     <string name="ecosystem_apps_files">Files</string>
     <string name="ecosystem_apps_notes">Notes</string>

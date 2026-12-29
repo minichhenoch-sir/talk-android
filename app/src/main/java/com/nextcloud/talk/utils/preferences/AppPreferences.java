@@ -15,6 +15,8 @@ import com.nextcloud.talk.ui.PlaybackSpeed;
 
 import kotlin.Pair;
 
+import java.util.List;
+
 @SuppressLint("NonConstantResourceId")
 public interface AppPreferences {
 
@@ -214,6 +216,11 @@ public interface AppPreferences {
     void setConversationListLastUserId(long userId);
 
     long getConversationListLastUserId();
+
+    /** The internal ids of the accounts in the order the user gave them, or empty if they never changed it. */
+    List<Long> getAccountOrder();
+
+    void setAccountOrder(List<Long> accountIds);
 
     void clear();
 }

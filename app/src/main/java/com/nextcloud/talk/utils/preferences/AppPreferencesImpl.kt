@@ -506,6 +506,12 @@ class AppPreferencesImpl(val context: Context) : AppPreferences {
             async { readLong(CONVERSATION_LIST_LAST_USER_ID, defaultValue = 0L).first() }
         }.getCompleted()
 
+    override fun getAccountOrder(): List<Long> =
+        runBlocking { readString(ACCOUNT_ORDER).first() }.split(ID_SEPARATOR).mapNotNull { it.toLongOrNull() }
+
+    override fun setAccountOrder(accountIds: List<Long>) =
+        runBlocking<Unit> { writeString(ACCOUNT_ORDER, accountIds.joinToString(ID_SEPARATOR)) }
+
     override fun setPhoneBookIntegrationLastRun(currentTimeMillis: Long) =
         runBlocking<Unit> {
             async {
@@ -733,5 +739,7 @@ class AppPreferencesImpl(val context: Context) : AppPreferences {
         const val LAST_NOTIFICATION_WARNING = "last_notification_warning"
         const val CONVERSATION_LIST_POSITION_OFFSET = "CONVERSATION_LIST_POSITION_OFFSET"
         const val CONVERSATION_LIST_LAST_USER_ID = "CONVERSATION_LIST_LAST_USER_ID"
+        private const val ACCOUNT_ORDER = "account_order"
+        private const val ID_SEPARATOR = ","
     }
 }

@@ -13,16 +13,16 @@ import org.junit.Test
 
 class AccountSwitcherTest {
 
-    private val users = listOf(User(id = 7), User(id = 2), User(id = 4))
+    private val users = listOf(User(id = 2), User(id = 4), User(id = 7))
 
     @Test
-    fun `the next account is the one added after the current one`() {
+    fun `the next account is the one after the current one`() {
         assertEquals(4L, neighbourOf(users, 2, AccountSwitchDirection.NEXT)?.id)
         assertEquals(7L, neighbourOf(users, 4, AccountSwitchDirection.NEXT)?.id)
     }
 
     @Test
-    fun `the previous account is the one added before the current one`() {
+    fun `the previous account is the one before the current one`() {
         assertEquals(4L, neighbourOf(users, 7, AccountSwitchDirection.PREVIOUS)?.id)
     }
 

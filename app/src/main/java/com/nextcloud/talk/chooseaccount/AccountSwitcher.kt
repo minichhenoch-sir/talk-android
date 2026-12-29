@@ -17,6 +17,7 @@ import javax.inject.Inject
 /** Switches the default account and shows the conversation list of the new one. */
 class AccountSwitcher @Inject constructor(
     private val userManager: UserManager,
+    private val accountOrder: AccountOrder,
     private val cookieManager: CookieManager
 ) {
 
@@ -40,7 +41,8 @@ class AccountSwitcher @Inject constructor(
      * no other account or the switch failed.
      */
     suspend fun switchToNeighbour(activity: Activity, currentUserId: Long, direction: AccountSwitchDirection): Boolean {
-        val user = neighbourOf(userManager.getUsersNotScheduledForDeletion(), currentUserId, direction)
+        val users = accountOrder.sort(userManager.getUsersNotScheduledForDeletion())
+        val user = neighbourOf(users, currentUserId, direction)
         return user != null && switchTo(activity, user, direction)
     }
 }
@@ -48,13 +50,11 @@ class AccountSwitcher @Inject constructor(
 enum class AccountSwitchDirection { NEXT, PREVIOUS }
 
 /**
- * The account next to [currentUserId] among [users] in the order they were added, starting over at the end, or null
- * if there is no other one.
+ * The account next to [currentUserId] among [users], starting over at the end, or null if there is no other one.
  */
 internal fun neighbourOf(users: List<User>, currentUserId: Long, direction: AccountSwitchDirection): User? {
-    val sortedUsers = users.sortedBy { it.id }
-    val currentIndex = sortedUsers.indexOfFirst { it.id == currentUserId }
-    if (currentIndex == -1 || sortedUsers.size < 2) return null
+    val currentIndex = users.indexOfFirst { it.id == currentUserId }
+    if (currentIndex == -1 || users.size < 2) return null
     val step = if (direction == AccountSwitchDirection.NEXT) 1 else -1
-    return sortedUsers[(currentIndex + step).mod(sortedUsers.size)]
+    return users[(currentIndex + step).mod(users.size)]
 }

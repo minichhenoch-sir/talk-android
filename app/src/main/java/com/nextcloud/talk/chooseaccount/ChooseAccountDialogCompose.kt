@@ -25,9 +25,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -124,6 +125,9 @@ class ChooseAccountDialogCompose {
     lateinit var accountSwitcher: AccountSwitcher
 
     @Inject
+    lateinit var accountOrder: AccountOrder
+
+    @Inject
     lateinit var viewThemeUtils: ViewThemeUtils
 
     @Inject
@@ -179,10 +183,10 @@ class ChooseAccountDialogCompose {
         ecosystemManager = EcosystemManager(activity)
 
         LaunchedEffect(currentUser) {
-            val users = userManager.getUsers()
+            val users = accountOrder.sort(userManager.getUsers())
             userItems.clear()
             users.forEach { user ->
-                if (!user.current) {
+                if (!user.current && user.id != currentUser.id) {
                     addAccountToList(user, pendingInvitations = 0)
                     invitationsViewModel.getInvitations(user)
                 }
@@ -331,6 +335,7 @@ class ChooseAccountDialogCompose {
         onSelected: () -> Unit
     ) {
         val scope = rememberCoroutineScope()
+        val index = userItems.indexOf(userItem)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -342,6 +347,21 @@ class ChooseAccountDialogCompose {
                         }
                     }
                 }
+                .moveActions(
+                    index = index,
+                    count = userItems.size,
+                    moveUpLabel = stringResource(R.string.nc_account_move_up),
+                    moveDownLabel = stringResource(R.string.nc_account_move_down)
+                ) { from, to ->
+                    userItems.move(from, to)
+                    scope.launch { saveAccountOrder() }
+                }
+                .dragToReorder(
+                    index = index,
+                    count = userItems.size,
+                    onMove = userItems::move,
+                    onDrop = { scope.launch { saveAccountOrder() } }
+                )
                 .padding(8.dp)
         ) {
             AsyncImage(
@@ -357,23 +377,19 @@ class ChooseAccountDialogCompose {
                     .size(40.dp)
                     .clip(CircleShape)
             )
-            Column(
+            AccountName(
+                user = userItem.user,
                 modifier = Modifier
                     .padding(start = 12.dp)
                     .weight(1f)
-            ) {
-                Text(
-                    text = userItem.user.displayName ?: userItem.user.username ?: ""
-                )
-                Text(
-                    text = userItem.user.baseUrl!!.toUri().host ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colorResource(id = R.color.low_emphasis_text)
-                )
-            }
+            )
 
             AccountIndicators(unreadConversations, hasInvitations = userItem.pendingInvitation > 0)
         }
+    }
+
+    private suspend fun saveAccountOrder() {
+        accountOrder.save(userManager.getUsers(), userItems.map { it.user.id!! })
     }
 
     fun getPendingInvitations(invitationsUiState: InvitationsViewModel.ViewState): Int =
@@ -468,13 +484,15 @@ private fun ChooseAccountDialogContent(
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
-                LazyColumn(
+                Column(
                     modifier = Modifier
                         .padding(start = 8.dp)
                         .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    items(accountItems) { account ->
-                        if (account.user.userId + account.user.baseUrl != currentUser.userId + currentUser.baseUrl) {
+                    accountItems.forEach { account ->
+                        // a row keeps its gesture while it is moved
+                        key(account.user.id) {
                             accountRowContent(account)
                         }
                     }
@@ -568,6 +586,20 @@ private fun CurrentUserInfo(currentUser: User, status: StatusDto?, modifier: Mod
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+@Composable
+private fun AccountName(user: User, modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
+        Text(
+            text = user.displayName ?: user.username ?: ""
+        )
+        Text(
+            text = user.baseUrl!!.toUri().host ?: "",
+            style = MaterialTheme.typography.bodySmall,
+            color = colorResource(id = R.color.low_emphasis_text)
+        )
     }
 }
 
