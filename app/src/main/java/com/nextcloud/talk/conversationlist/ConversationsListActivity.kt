@@ -66,6 +66,8 @@ import com.nextcloud.talk.chat.audio.ChatAudioPlayer
 import com.nextcloud.talk.chat.audio.ChatAudioSpeeds
 import com.nextcloud.talk.chat.audio.ChatAudioStore
 import com.nextcloud.talk.chat.audio.openMessageIntent
+import com.nextcloud.talk.chooseaccount.AccountSwitchDirection
+import com.nextcloud.talk.chooseaccount.AccountSwitcher
 import com.nextcloud.talk.contacts.ContactsActivity
 import com.nextcloud.talk.contacts.ContactsViewModel
 import com.nextcloud.talk.conversation.RenameConversationDialogFragment
@@ -181,6 +183,9 @@ class ConversationsListActivity : BaseActivity() {
 
     @Inject
     lateinit var networkMonitor: NetworkMonitor
+
+    @Inject
+    lateinit var accountSwitcher: AccountSwitcher
 
     @Inject
     lateinit var contactsViewModelFactory: ContactsViewModel.Factory
@@ -434,6 +439,8 @@ class ConversationsListActivity : BaseActivity() {
     // the list is brought back with an intent for another account, which must only relaunch it once.
     private var isRelaunching = false
 
+    private var accountSwitchJob: Job? = null
+
     // set once the shared content was passed on to the chat that was picked for it
     private var isSharePassedOn = false
 
@@ -552,6 +559,7 @@ class ConversationsListActivity : BaseActivity() {
                     startActivity(settingsIntent)
                 }
             },
+            onAvatarSwipe = ::switchToNeighbourAccount,
             onNavigateBack = { onBackPressedDispatcher.onBackPressed() },
             onAccountChooserClick = {
                 ChooseAccountShareToDialogFragment.newInstance(currentUser)
@@ -970,6 +978,13 @@ class ConversationsListActivity : BaseActivity() {
                 Toast.makeText(this@ConversationsListActivity, R.string.nc_common_error_sorry, Toast.LENGTH_SHORT)
                     .show()
             }
+        }
+    }
+
+    private fun switchToNeighbourAccount(direction: AccountSwitchDirection) {
+        if (isRelaunching || accountSwitchJob?.isActive == true) return
+        accountSwitchJob = lifecycleScope.launch {
+            accountSwitcher.switchToNeighbour(this@ConversationsListActivity, currentUser.id!!, direction)
         }
     }
 

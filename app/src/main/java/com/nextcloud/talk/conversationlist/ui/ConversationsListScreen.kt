@@ -51,6 +51,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nextcloud.talk.R
+import com.nextcloud.talk.chooseaccount.AccountSwitchDirection
 import com.nextcloud.talk.components.ColoredStatusBar
 import com.nextcloud.talk.conversationlist.viewmodels.ConversationsListViewModel
 import com.nextcloud.talk.conversationtags.viewmodels.ConversationTagsViewModel
@@ -117,6 +118,7 @@ data class ConversationsListScreenCallbacks(
     val onListOrderChange: (key: String, value: String) -> Unit,
     val onThreadsClick: () -> Unit,
     val onAvatarClick: () -> Unit,
+    val onAvatarSwipe: (AccountSwitchDirection) -> Unit,
     val onNavigateBack: () -> Unit,
     val onAccountChooserClick: () -> Unit,
     val onNewConversation: () -> Unit,
@@ -290,6 +292,7 @@ fun ConversationsListScreen(
                             onFilterClick = { showFilterSheet = true },
                             onThreadsClick = callbacks.onThreadsClick,
                             onAvatarClick = callbacks.onAvatarClick,
+                            onAvatarSwipe = callbacks.onAvatarSwipe.takeIf { hasMultipleAccounts },
                             onNavigateBack = callbacks.onNavigateBack,
                             onAccountChooserClick = callbacks.onAccountChooserClick
                         )

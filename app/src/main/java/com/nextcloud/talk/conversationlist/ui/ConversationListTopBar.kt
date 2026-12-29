@@ -83,6 +83,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.transform.CircleCropTransformation
 import com.nextcloud.talk.R
+import com.nextcloud.talk.chooseaccount.AccountSwitchDirection
 
 sealed class TopBarMode {
     data object SearchBarIdle : TopBarMode()
@@ -111,6 +112,8 @@ data class ConversationListTopBarActions(
     val onFilterClick: () -> Unit = {},
     val onThreadsClick: () -> Unit = {},
     val onAvatarClick: () -> Unit = {},
+    /** Null if there is no other account to switch to. */
+    val onAvatarSwipe: ((AccountSwitchDirection) -> Unit)? = null,
     val onNavigateBack: () -> Unit = {},
     val onAccountChooserClick: () -> Unit = {}
 )
@@ -202,7 +205,8 @@ private fun TopBarSearchContent(
                         avatarUrl = state.avatarUrl,
                         credentials = state.credentials,
                         showBadge = state.showAvatarBadge,
-                        onClick = actions.onAvatarClick
+                        onClick = actions.onAvatarClick,
+                        onSwipe = actions.onAvatarSwipe
                     )
                 }
             }
@@ -452,8 +456,18 @@ private fun TopBarTitleContent(
 }
 
 @Composable
-private fun AvatarButton(avatarUrl: String?, credentials: String, showBadge: Boolean, onClick: () -> Unit) {
+private fun AvatarButton(
+    avatarUrl: String?,
+    credentials: String,
+    showBadge: Boolean,
+    onClick: () -> Unit,
+    onSwipe: ((AccountSwitchDirection) -> Unit)?
+) {
+    val switchAccountLabel = stringResource(R.string.nc_switch_account)
+    val switchModifier = onSwipe?.let { Modifier.swipeToSwitchAccount(it) } ?: Modifier
+    val switchAction = onSwipe?.let { Modifier.switchAccountAction(switchAccountLabel, it) } ?: Modifier
     BadgedBox(
+        modifier = switchModifier,
         badge = {
             if (showBadge) {
                 Badge(
@@ -463,7 +477,7 @@ private fun AvatarButton(avatarUrl: String?, credentials: String, showBadge: Boo
             }
         }
     ) {
-        IconButton(onClick = onClick) {
+        IconButton(onClick = onClick, modifier = switchAction) {
             AsyncImage(
                 model = buildAvatarImageRequest(avatarUrl, credentials),
                 contentDescription = stringResource(R.string.nc_settings),

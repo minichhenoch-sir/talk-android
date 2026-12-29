@@ -83,7 +83,6 @@ import com.nextcloud.talk.chooseaccount.viewmodel.StatusMessageViewModel
 import com.nextcloud.talk.chooseaccount.viewmodel.StatusUiState
 import com.nextcloud.talk.chooseaccount.viewmodel.StatusViewModel
 import com.nextcloud.talk.contacts.loadImage
-import com.nextcloud.talk.conversationlist.ConversationsListActivity
 import com.nextcloud.talk.dagger.modules.ViewModelFactoryWithParams
 import com.nextcloud.talk.data.network.NetworkMonitor
 import com.nextcloud.talk.data.user.model.User
@@ -101,7 +100,6 @@ import com.nextcloud.talk.utils.CapabilitiesUtil
 import com.nextcloud.talk.utils.DisplayUtils
 import com.nextcloud.talk.utils.bundle.BundleKeys
 import kotlinx.coroutines.launch
-import java.net.CookieManager
 import javax.inject.Inject
 
 @AutoInjector(NextcloudTalkApplication::class)
@@ -117,7 +115,7 @@ class ChooseAccountDialogCompose {
     lateinit var defaultAccountProvider: DefaultAccountProvider
 
     @Inject
-    lateinit var cookieManager: CookieManager
+    lateinit var accountSwitcher: AccountSwitcher
 
     @Inject
     lateinit var viewThemeUtils: ViewThemeUtils
@@ -319,11 +317,7 @@ class ChooseAccountDialogCompose {
                 .fillMaxWidth()
                 .clickable {
                     scope.launch {
-                        if (userManager.setUserAsActive(userItem.user)) {
-                            cookieManager.cookieStore.removeAll()
-                            activity.startActivity(
-                                ConversationsListActivity.createInPlaceAccountSwitchIntent(activity, userItem.user.id!!)
-                            )
+                        if (accountSwitcher.switchTo(activity, userItem.user)) {
                             onSelected()
                         }
                     }
