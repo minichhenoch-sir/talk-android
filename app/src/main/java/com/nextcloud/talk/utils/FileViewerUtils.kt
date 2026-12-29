@@ -13,12 +13,9 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import android.view.View
-import android.widget.ImageView
-import android.widget.ProgressBar
 import androidx.compose.runtime.MutableState
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
-import androidx.emoji2.widget.EmojiTextView
 import androidx.lifecycle.Observer
 import androidx.work.Data
 import androidx.work.OneTimeWorkRequest
@@ -33,7 +30,7 @@ import com.nextcloud.talk.fullscreenfile.FullScreenTextViewerActivity
 import com.nextcloud.talk.jobs.DownloadFileToCacheWorker
 import com.nextcloud.talk.mediaviewer.activities.MediaViewerActivity
 import com.nextcloud.talk.mediaviewer.model.MediaViewerItem
-import com.nextcloud.talk.utils.AccountUtils.canWeOpenFilesApp
+import com.nextcloud.talk.utils.AccountUtils.resolveFilesAccountName
 import com.nextcloud.talk.utils.Mimetype.IMAGE_GIF
 import com.nextcloud.talk.utils.Mimetype.IMAGE_HEIC
 import com.nextcloud.talk.utils.Mimetype.IMAGE_JPEG
@@ -47,15 +44,13 @@ import com.nextcloud.talk.utils.Mimetype.VIDEO_PREFIX
 import com.nextcloud.talk.utils.Mimetype.VIDEO_QUICKTIME
 import com.nextcloud.talk.utils.Mimetype.VIDEO_WEBM
 import com.nextcloud.talk.utils.MimetypeUtils.isMarkdown
+import com.nextcloud.talk.utils.bundle.BundleKeys
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_ACCOUNT
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_FILE_ID
 import java.util.concurrent.ExecutionException
 
 /*
  * Usage of this class forces us to do things at one location which should be separated in a activity and view model.
- *
- * Example:
- *   - SharedItemsViewHolder
  */
 @Suppress("TooManyFunctions")
 class FileViewerUtils(private val context: Context, private val user: User) {
@@ -114,10 +109,12 @@ class FileViewerUtils(private val context: Context, private val user: User) {
             link = fileParameters.link.orEmpty(),
             fileSize = fileParameters.size ?: 0L,
             previewUrl = previewUrl,
-            actorDisplayName = message.actorDisplayName.orEmpty(),
+            actorDisplayName = message.getNullsafeActorDisplayNameWithServer(),
             timestamp = message.timestamp
         )
-        context.startActivity(MediaViewerActivity.newIntent(context, roomToken, listOf(item), item.messageId))
+        context.startActivity(
+            MediaViewerActivity.newIntent(context, user.id!!, roomToken, listOf(item), item.messageId)
+        )
     }
 
     fun openFile(
@@ -234,12 +231,8 @@ class FileViewerUtils(private val context: Context, private val user: User) {
     }
 
     fun openFileInFilesApp(link: String, keyID: String) {
-        val accountString = user.username + "@" +
-            user.baseUrl
-                ?.replace("https://", "")
-                ?.replace("http://", "")
-
-        if (canWeOpenFilesApp(context, accountString)) {
+        val accountName = resolveFilesAccountName(context, user)
+        if (accountName != null) {
             val filesAppIntent = Intent(Intent.ACTION_VIEW, null)
             val componentName = ComponentName(
                 context.getString(R.string.nc_import_accounts_from),
@@ -248,7 +241,7 @@ class FileViewerUtils(private val context: Context, private val user: User) {
             filesAppIntent.component = componentName
             filesAppIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             filesAppIntent.setPackage(context.getString(R.string.nc_import_accounts_from))
-            filesAppIntent.putExtra(KEY_ACCOUNT, accountString)
+            filesAppIntent.putExtra(KEY_ACCOUNT, accountName)
             filesAppIntent.putExtra(KEY_FILE_ID, keyID)
             context.startActivity(filesAppIntent)
         } else {
@@ -267,8 +260,7 @@ class FileViewerUtils(private val context: Context, private val user: User) {
         fullScreenTextViewerIntent.putExtra("IS_MARKDOWN", isMarkdown(mimetype))
         fullScreenTextViewerIntent.putExtra("FILE_ID", fileId)
         fullScreenTextViewerIntent.putExtra("LINK", link)
-        fullScreenTextViewerIntent.putExtra("USERNAME", user.username)
-        fullScreenTextViewerIntent.putExtra("BASE_URL", user.baseUrl)
+        fullScreenTextViewerIntent.putExtra(BundleKeys.KEY_INTERNAL_USER_ID, user.id)
         context.startActivity(fullScreenTextViewerIntent)
     }
 
@@ -294,8 +286,6 @@ class FileViewerUtils(private val context: Context, private val user: User) {
         openWhenDownloadState: MutableState<Boolean>,
         downloadState: MutableState<List<String>>?
     ) {
-        downloadState?.value = downloadState.value + fileInfo.fileId
-
         // check if download worker is already running
         val workers = WorkManager.getInstance(context).getWorkInfosByTag(fileInfo.fileId)
         try {
@@ -319,8 +309,7 @@ class FileViewerUtils(private val context: Context, private val user: User) {
         }
 
         val data: Data = Data.Builder()
-            .putString(DownloadFileToCacheWorker.KEY_BASE_URL, user.baseUrl)
-            .putString(DownloadFileToCacheWorker.KEY_USER_ID, user.userId)
+            .putLong(BundleKeys.KEY_INTERNAL_USER_ID, user.id!!)
             .putString(
                 DownloadFileToCacheWorker.KEY_ATTACHMENT_FOLDER,
                 CapabilitiesUtil.getAttachmentFolder(user.capabilities!!.spreedCapability!!)
@@ -335,6 +324,8 @@ class FileViewerUtils(private val context: Context, private val user: User) {
             .addTag(fileInfo.fileId)
             .setExpeditedIfSupported()
             .build()
+        // only now, as the observer below removes it once, when this download finished
+        downloadState?.value = downloadState.value + fileInfo.fileId
         WorkManager.getInstance().enqueue(downloadWorker)
         val liveData = WorkManager.getInstance(context).getWorkInfoByIdLiveData(downloadWorker.id)
         val observer = object : Observer<WorkInfo?> {
@@ -403,43 +394,6 @@ class FileViewerUtils(private val context: Context, private val user: User) {
             }
         }
     }
-
-    fun resumeToUpdateViewsByProgress(
-        fileName: String,
-        fileId: String,
-        mimeType: String?,
-        openWhenDownloadState: MutableState<Boolean>,
-        progressUi: ProgressUi
-    ) {
-        val workers = WorkManager.getInstance(context).getWorkInfosByTag(fileId)
-
-        try {
-            for (workInfo in workers.get()) {
-                if (workInfo.state == WorkInfo.State.RUNNING ||
-                    workInfo.state == WorkInfo.State.ENQUEUED
-                ) {
-                    progressUi.progressBar?.visibility = View.VISIBLE
-                    WorkManager
-                        .getInstance(context)
-                        .getWorkInfoByIdLiveData(workInfo.id)
-                        .observeForever { info: WorkInfo? ->
-                            updateViewsByProgress(
-                                fileName,
-                                mimeType,
-                                info!!,
-                                openWhenDownloadState
-                            )
-                        }
-                }
-            }
-        } catch (e: ExecutionException) {
-            Log.e(TAG, "Error when checking if worker already exists", e)
-        } catch (e: InterruptedException) {
-            Log.e(TAG, "Error when checking if worker already exists", e)
-        }
-    }
-
-    data class ProgressUi(val progressBar: ProgressBar?, val messageText: EmojiTextView?, val previewImage: ImageView)
 
     data class FileInfo(
         val fileId: String,

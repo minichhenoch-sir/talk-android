@@ -14,6 +14,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import com.nextcloud.talk.data.database.model.ChatMessageEntity
+import com.nextcloud.talk.data.database.model.SendStatus
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -98,9 +99,37 @@ interface ChatMessagesDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChatMessages(chatMessages: List<ChatMessageEntity>)
 
+    /**
+     * Stores [chatMessages], drops the temporary messages their server copies replace, and carries the
+     * reply count of every thread in [chatMessages] over to its cached root message. The server sends the
+     * thread's current count with each message of the thread. Stored thread data is kept, see
+     * [keepingThreadDataOf].
+     *
+     * The server relays a new thread's root message before it creates the thread, so the root is stored without
+     * thread data. Every thread message in [chatMessages] (e.g. the THREAD_CREATED system message) carries the
+     * thread's title and reply count, so the stored root of its thread is marked with them.
+     */
     @Transaction
     suspend fun upsertChatMessagesAndDeleteTemp(internalConversationId: String, chatMessages: List<ChatMessageEntity>) {
-        upsertChatMessages(chatMessages)
+        val storedThreadMessages = getThreadMessageEntities(internalConversationId, chatMessages.map { it.id })
+            .associateBy { it.id }
+        upsertChatMessages(chatMessages.map { it.keepingThreadDataOf(storedThreadMessages[it.id]) })
+
+        chatMessages
+            .filter { it.isThread && it.threadId != null }
+            .groupBy { it.threadId!! }
+            .forEach { (threadId, threadMessages) ->
+                val newest = threadMessages.maxBy { it.id }
+                markAsThreadRoot(internalConversationId, threadId, newest.threadTitle, newest.threadReplies ?: 0)
+            }
+
+        updateThreadRepliesOfThreads(
+            internalConversationId,
+            chatMessages
+                .filter { it.isThread && it.threadId != null && it.threadReplies != null }
+                .groupBy { it.threadId!! }
+                .mapValues { (_, messages) -> messages.maxOf { it.threadReplies!! } }
+        )
 
         val referenceIds = chatMessages
             .mapNotNull { it.referenceId }
@@ -111,6 +140,127 @@ interface ChatMessagesDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChatMessage(chatMessage: ChatMessageEntity)
+
+    /**
+     * Stores [chatMessage] like [upsertChatMessage], but keeps the stored thread data, see [keepingThreadDataOf].
+     */
+    @Transaction
+    suspend fun upsertChatMessageKeepingThreadData(chatMessage: ChatMessageEntity) {
+        val storedThreadMessage = getThreadMessageEntities(chatMessage.internalConversationId, listOf(chatMessage.id))
+            .firstOrNull()
+        upsertChatMessage(chatMessage.keepingThreadDataOf(storedThreadMessage))
+    }
+
+    /**
+     * Returns the stored messages of [messageIds] that belong to a thread. Only their thread data is needed to keep
+     * it, see [keepingThreadDataOf].
+     */
+    @Query(
+        """
+        SELECT *
+        FROM ChatMessages
+        WHERE internalConversationId = :internalConversationId
+        AND id IN (:messageIds)
+        AND isThread = 1
+        """
+    )
+    suspend fun getThreadMessageEntities(
+        internalConversationId: String,
+        messageIds: List<Long>
+    ): List<ChatMessageEntity>
+
+    /**
+     * Marks the stored message [threadId] as root of its thread. A root that is already marked is left alone, so
+     * its stored thread data is never replaced by older data.
+     */
+    @Query(
+        """
+        UPDATE ChatMessages
+        SET isThread = 1, threadId = id, threadTitle = :threadTitle, threadReplies = :threadReplies
+        WHERE internalConversationId = :internalConversationId
+        AND id = :threadId
+        AND isThread = 0
+        """
+    )
+    suspend fun markAsThreadRoot(
+        internalConversationId: String,
+        threadId: Long,
+        threadTitle: String?,
+        threadReplies: Int
+    )
+
+    /**
+     * Raises the reply count of the cached root message of [threadId] to [threadReplies]. A thread's reply count
+     * only grows on the server, so a lower count is a stale one, e.g. from a response that took longer than a
+     * relayed reply, and is ignored.
+     */
+    @Query(
+        """
+        UPDATE ChatMessages
+        SET threadReplies = MAX(COALESCE(threadReplies, 0), :threadReplies)
+        WHERE internalConversationId = :internalConversationId
+        AND id = :threadId
+        """
+    )
+    suspend fun updateThreadReplies(internalConversationId: String, threadId: Long, threadReplies: Int)
+
+    /**
+     * Emits the highest reply count stored on the cached messages of [threadId], or null while none is cached.
+     * Every message of a thread carries the thread's count, so this follows the thread even when its root
+     * message is not cached.
+     */
+    @Query(
+        """
+        SELECT MAX(threadReplies)
+        FROM ChatMessages
+        WHERE internalConversationId = :internalConversationId
+        AND threadId = :threadId
+        AND isThread = 1
+        """
+    )
+    fun observeThreadReplies(internalConversationId: String, threadId: Long): Flow<Int?>
+
+    /**
+     * Raises reply counts, keyed by thread id, on the cached root messages of those threads, all in one
+     * transaction, see [updateThreadReplies].
+     */
+    @Transaction
+    suspend fun updateThreadRepliesOfThreads(internalConversationId: String, threadReplies: Map<Long, Int>) {
+        threadReplies.forEach { (threadId, replies) ->
+            updateThreadReplies(internalConversationId, threadId, replies)
+        }
+    }
+
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1
+            FROM ChatMessages
+            WHERE internalConversationId = :internalConversationId
+            AND referenceId = :referenceId
+            AND isTemporary = 0
+        )
+        """
+    )
+    suspend fun hasServerCopyOfReferenceId(internalConversationId: String, referenceId: String): Boolean
+
+    /**
+     * Stores a temporary message unless the server copy of it is already stored. The counterpart of
+     * [upsertChatMessagesAndDeleteTemp], which drops the temporary message once the server copy arrives:
+     * a temporary message stored after that would never be dropped again. Check and insert share one
+     * transaction, so a sync cannot store the server copy in between.
+     *
+     * @return true if the message was stored, false if the server copy already exists
+     */
+    @Transaction
+    suspend fun upsertTempChatMessageUnlessServerCopyExists(chatMessage: ChatMessageEntity): Boolean {
+        val referenceId = chatMessage.referenceId
+        if (referenceId != null && hasServerCopyOfReferenceId(chatMessage.internalConversationId, referenceId)) {
+            return false
+        }
+        upsertChatMessage(chatMessage)
+        return true
+    }
 
     @Deprecated("use getChatMessageEntity")
     @Query(
@@ -193,6 +343,68 @@ interface ChatMessagesDao {
         """
     )
     fun deleteTempChatMessageIfPending(internalConversationId: String, referenceId: String): Int
+
+    /*
+     * Marks the text messages of a conversation that are still PENDING and were created before
+     * [createdBefore] (epoch seconds, like ChatMessageEntity.timestamp) as FAILED. Upload placeholders
+     * are left alone: they carry a "file" entry in messageParameters, which is stored as "{}" (not NULL)
+     * for a row without parameters. Only call this when no send work is left for the conversation.
+     */
+    @Query(
+        value = """
+            UPDATE ChatMessages
+            SET sendStatus = 'FAILED'
+            WHERE internalConversationId = :internalConversationId
+            AND isTemporary = 1
+            AND sendStatus = 'PENDING'
+            AND timestamp < :createdBefore
+            AND (messageParameters IS NULL OR messageParameters NOT LIKE '%"file"%')
+        """
+    )
+    suspend fun failPendingTempTextMessages(internalConversationId: String, createdBefore: Long): Int
+
+    /*
+     * Writes only the send status of a temporary message, so a concurrent edit of its text is kept.
+     */
+    @Query(
+        value = """
+            UPDATE ChatMessages
+            SET sendStatus = :sendStatus
+            WHERE internalConversationId = :internalConversationId
+            AND referenceId = :referenceId
+            AND isTemporary = 1
+        """
+    )
+    fun updateTempMessageSendStatus(internalConversationId: String, referenceId: String, sendStatus: SendStatus): Int
+
+    /*
+     * Sets a FAILED temporary message back to PENDING. A message in any other state is left alone, so
+     * a message that was resent and sent in the meantime is not made pending again.
+     */
+    @Query(
+        value = """
+            UPDATE ChatMessages
+            SET sendStatus = 'PENDING'
+            WHERE internalConversationId = :internalConversationId
+            AND referenceId = :referenceId
+            AND isTemporary = 1
+            AND sendStatus = 'FAILED'
+        """
+    )
+    suspend fun resetFailedTempMessageToPending(internalConversationId: String, referenceId: String): Int
+
+    /*
+     * Writes only the text of a message, so a concurrent change of its send status is kept.
+     */
+    @Query(
+        value = """
+            UPDATE ChatMessages
+            SET message = :message
+            WHERE internalConversationId = :internalConversationId
+            AND id = :messageId
+        """
+    )
+    fun updateMessageText(internalConversationId: String, messageId: Long, message: String): Int
 
     @Update
     fun updateChatMessage(message: ChatMessageEntity)
@@ -286,6 +498,8 @@ interface ChatMessagesDao {
      * 'command' and 'reaction'. The user's own messages ([excludedActorId]) are additionally
      * excluded: the server advances the author's read marker on every post, so own messages are
      * never above the marker server-side — the exclusion compensates a lagging cached marker.
+     * The stored quote of a private reply (with a [ChatMessageEntity.replyToConversationToken]) stands for the hidden
+     * 'private_reply' link message, which the server does not count either.
      */
     @Query(
         """
@@ -295,6 +509,7 @@ interface ChatMessagesDao {
         AND isTemporary = 0
         AND id > :messageId
         AND messageType NOT IN ('system', 'comment_deleted', 'command', 'reaction')
+        AND replyToConversationToken IS NULL
         AND NOT (actorType = 'users' AND actorId = :excludedActorId)
         """
     )
@@ -314,6 +529,7 @@ interface ChatMessagesDao {
         AND isTemporary = 0
         AND id > :messageId
         AND messageType NOT IN ('system', 'comment_deleted', 'command', 'reaction')
+        AND replyToConversationToken IS NULL
         """
     )
     suspend fun countMessagesNewerThanIncludingOwn(internalConversationId: String, messageId: Long): Int
@@ -395,18 +611,22 @@ interface ChatMessagesDao {
         """
     )
     fun deleteMessagesOlderThan(internalConversationId: String, messageId: Long)
-
-    @Query(
-        """
-        SELECT COUNT(*)
-        FROM ChatMessages AS child
-        INNER JOIN ChatMessages AS parent
-        ON child.parent = parent.id
-        WHERE child.internalConversationId = :internalConversationId
-        AND child.isTemporary = 0
-        AND child.messageType = 'comment'
-        AND parent.threadId = :threadId
-    """
-    )
-    fun getNumberOfThreadReplies(internalConversationId: String, threadId: Long): Int
 }
+
+/**
+ * Returns this message with the thread data of [stored], the stored copy of the same message, where this copy
+ * has none. The server omits the thread data on some copies of a thread message, e.g. on the parent of an edit
+ * or delete sent over the chat relay, and a message never stops belonging to a thread.
+ */
+internal fun ChatMessageEntity.keepingThreadDataOf(stored: ChatMessageEntity?): ChatMessageEntity =
+    when {
+        stored == null || !stored.isThread -> this
+        !isThread -> copy(
+            isThread = true,
+            threadId = stored.threadId,
+            threadTitle = stored.threadTitle,
+            threadReplies = stored.threadReplies
+        )
+        threadTitle.isNullOrEmpty() -> copy(threadTitle = stored.threadTitle)
+        else -> this
+    }

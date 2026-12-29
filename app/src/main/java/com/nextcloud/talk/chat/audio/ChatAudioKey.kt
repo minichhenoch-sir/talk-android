@@ -14,12 +14,15 @@ package com.nextcloud.talk.chat.audio
 data class ChatAudioKey(val internalUserId: Long, val roomToken: String, val messageId: Int) {
 
     val mediaId: String
-        get() = "$MEDIA_ID_PREFIX$internalUserId$SEPARATOR$roomToken$SEPARATOR$messageId"
+        get() = "${mediaIdPrefixOf(internalUserId)}$roomToken$SEPARATOR$messageId"
 
     companion object {
         private const val MEDIA_ID_PREFIX = "talk-audio:"
         private const val SEPARATOR = "/"
         private const val PART_COUNT = 3
+
+        /** The start of the media ids of all audio messages of the account [internalUserId]. */
+        fun mediaIdPrefixOf(internalUserId: Long): String = "$MEDIA_ID_PREFIX$internalUserId$SEPARATOR"
 
         fun fromMediaId(mediaId: String?): ChatAudioKey? {
             val parts = mediaId

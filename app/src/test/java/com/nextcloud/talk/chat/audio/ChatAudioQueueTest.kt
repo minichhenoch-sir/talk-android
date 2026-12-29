@@ -8,7 +8,7 @@
 package com.nextcloud.talk.chat.audio
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ChatAudioQueueTest {
@@ -16,48 +16,57 @@ class ChatAudioQueueTest {
     private data class Message(val id: Int, val kind: ChatAudioKind?)
 
     private fun build(messages: List<Message>, startId: Int) =
-        ChatAudioQueue.build(messages, startId, { it.id }, { it.kind }).map { it.id }
+        ChatAudioQueue.build(messages, startId, { it.id }, { it.kind })
+            ?.let { ChatAudioQueue.Selection(it.items.map { message -> message.id }, it.startIndex) }
+
+    private val mixed = listOf(
+        Message(1, ChatAudioKind.VOICE_MESSAGE),
+        Message(2, ChatAudioKind.AUDIO_FILE),
+        Message(3, ChatAudioKind.VOICE_MESSAGE),
+        Message(4, null),
+        Message(5, ChatAudioKind.AUDIO_FILE),
+        Message(6, ChatAudioKind.VOICE_MESSAGE)
+    )
 
     @Test
-    fun `queue starts with the tapped message and continues with newer messages of the same kind`() {
-        val messages = listOf(
-            Message(1, ChatAudioKind.VOICE_MESSAGE),
-            Message(2, ChatAudioKind.VOICE_MESSAGE),
-            Message(3, null),
-            Message(4, ChatAudioKind.AUDIO_FILE),
-            Message(5, ChatAudioKind.VOICE_MESSAGE)
-        )
-
-        assertEquals(listOf(2, 5), build(messages, startId = 2))
-        assertEquals(listOf(4), build(messages, startId = 4))
+    fun `voice messages continue with the newer voice messages only`() {
+        assertEquals(ChatAudioQueue.Selection(listOf(3, 6), 0), build(mixed, startId = 3))
     }
 
     @Test
-    fun `older messages are never queued`() {
-        val messages = listOf(
-            Message(1, ChatAudioKind.VOICE_MESSAGE),
-            Message(2, ChatAudioKind.VOICE_MESSAGE)
-        )
-
-        assertEquals(listOf(2), build(messages, startId = 2))
+    fun `audio files are played among all audio files of the conversation`() {
+        assertEquals(ChatAudioQueue.Selection(listOf(2, 5), 1), build(mixed, startId = 5))
+        assertEquals(ChatAudioQueue.Selection(listOf(2, 5), 0), build(mixed, startId = 2))
     }
 
     @Test
-    fun `unknown or unplayable start message results in an empty queue`() {
-        val messages = listOf(Message(1, ChatAudioKind.VOICE_MESSAGE), Message(2, null))
-
-        assertTrue(build(messages, startId = 42).isEmpty())
-        assertTrue(build(messages, startId = 2).isEmpty())
-        assertTrue(build(emptyList(), startId = 1).isEmpty())
+    fun `unknown or unplayable start message results in no queue`() {
+        assertNull(build(mixed, startId = 42))
+        assertNull(build(mixed, startId = 4))
+        assertNull(build(emptyList(), startId = 1))
     }
 
     @Test
-    fun `queue size is limited`() {
+    fun `voice message queue size is limited`() {
         val messages = (1..ChatAudioQueue.MAX_SIZE * 2).map { Message(it, ChatAudioKind.VOICE_MESSAGE) }
 
         val queue = build(messages, startId = 1)
 
-        assertEquals(ChatAudioQueue.MAX_SIZE, queue.size)
-        assertEquals(1, queue.first())
+        assertEquals(ChatAudioQueue.Selection((1..ChatAudioQueue.MAX_SIZE).toList(), 0), queue)
+    }
+
+    @Test
+    fun `audio file queue is limited to the files around the tapped one`() {
+        val messages = (1..ChatAudioQueue.MAX_SIZE * 2).map { Message(it, ChatAudioKind.AUDIO_FILE) }
+        val half = ChatAudioQueue.MAX_SIZE / 2
+
+        val middle = build(messages, startId = ChatAudioQueue.MAX_SIZE)
+        val newest = build(messages, startId = messages.size)
+
+        assertEquals(ChatAudioQueue.MAX_SIZE, middle?.items?.size)
+        assertEquals(ChatAudioQueue.MAX_SIZE - half, middle?.items?.first())
+        assertEquals(half, middle?.startIndex)
+        assertEquals(messages.size - ChatAudioQueue.MAX_SIZE + 1, newest?.items?.first())
+        assertEquals(ChatAudioQueue.MAX_SIZE - 1, newest?.startIndex)
     }
 }

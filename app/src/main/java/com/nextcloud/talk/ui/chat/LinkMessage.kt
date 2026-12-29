@@ -23,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -34,6 +33,7 @@ import com.nextcloud.talk.chat.ui.model.MessageTypeContent
 import com.nextcloud.talk.contacts.load
 import com.nextcloud.talk.models.json.opengraph.OpenGraphObjectDto
 import com.nextcloud.talk.ui.theme.LocalOpenGraphFetcher
+import com.nextcloud.talk.utils.UriUtils
 import androidx.core.net.toUri
 
 private val previewImageHeight = 120.dp
@@ -70,7 +70,8 @@ fun LinkMessage(
                     LinkPreviewCard(
                         og = og,
                         url = og.link?.takeIf { it.isNotBlank() } ?: typeContent.url,
-                        highlightSearchTerm = highlightSearchTerm
+                        highlightSearchTerm = highlightSearchTerm,
+                        typeContent = typeContent
                     )
                 }
             }
@@ -79,7 +80,12 @@ fun LinkMessage(
 }
 
 @Composable
-private fun LinkPreviewCard(og: OpenGraphObjectDto, url: String, highlightSearchTerm: String?) {
+private fun LinkPreviewCard(
+    og: OpenGraphObjectDto,
+    url: String,
+    highlightSearchTerm: String?,
+    typeContent: MessageTypeContent.LinkPreview
+) {
     val context = LocalContext.current
     Surface(
         shape = MaterialTheme.shapes.small,
@@ -97,7 +103,7 @@ private fun LinkPreviewCard(og: OpenGraphObjectDto, url: String, highlightSearch
                 og = og,
                 highlightSearchTerm = highlightSearchTerm
             )
-            LinkPreviewImage(thumbUrl = og.thumb, context = context)
+            LinkPreviewImage(thumbUrl = og.thumb, context = context, typeContent = typeContent)
         }
     }
 }
@@ -140,16 +146,23 @@ private fun LinkPreviewTexts(og: OpenGraphObjectDto, highlightSearchTerm: String
 }
 
 @Composable
-private fun LinkPreviewImage(thumbUrl: String?, context: android.content.Context) {
+private fun LinkPreviewImage(
+    thumbUrl: String?,
+    context: android.content.Context,
+    typeContent: MessageTypeContent.LinkPreview
+) {
     thumbUrl?.takeIf { it.isNotBlank() }?.let {
+        // Credentials only for images of the account's own server, never for external ones.
+        val isOwnServer = typeContent.serverBaseUrl?.let { baseUrl -> UriUtils.isOnServer(it, baseUrl) } == true
         val loadedImage = load(
             imageUri = it,
             context = context,
-            errorPlaceholderImage = R.drawable.ic_mimetype_image
+            errorPlaceholderImage = R.drawable.ic_mimetype_image,
+            authHeader = if (isOwnServer) typeContent.authHeader else null
         )
         AsyncImage(
             model = loadedImage,
-            contentDescription = stringResource(R.string.nc_sent_an_image),
+            contentDescription = null,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp)

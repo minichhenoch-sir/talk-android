@@ -8,6 +8,7 @@ package com.nextcloud.talk.conversationlist.viewmodels
 
 import android.content.Context
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
@@ -15,41 +16,48 @@ import androidx.lifecycle.viewModelScope
 import com.nextcloud.talk.R
 import com.nextcloud.talk.arbitrarystorage.ArbitraryStorageManager
 import com.nextcloud.talk.contacts.ContactsRepository
+import com.nextcloud.talk.conversationlist.data.ConversationListOrder
 import com.nextcloud.talk.conversationlist.data.OfflineConversationsRepository
 import com.nextcloud.talk.conversationlist.data.network.ConversationListUpdater
 import com.nextcloud.talk.conversationlist.ui.ConversationListEntry
 import com.nextcloud.talk.data.user.model.User
 import com.nextcloud.talk.invitation.data.InvitationsModel
 import com.nextcloud.talk.invitation.data.InvitationsRepository
+import com.nextcloud.talk.jobs.ConversationActionScheduler
+import com.nextcloud.talk.jobs.ConversationActionWorker.ConversationAction
 import com.nextcloud.talk.logger.Logger
 import com.nextcloud.talk.messagesearch.MessageSearchHelper
 import com.nextcloud.talk.messagesearch.MessageSearchHelper.MessageSearchResults
 import com.nextcloud.talk.models.domain.ConversationModel
+import com.nextcloud.talk.models.json.autocomplete.AutocompleteUserDto
 import com.nextcloud.talk.models.json.conversations.ConversationDto
 import com.nextcloud.talk.models.json.conversations.ConversationEnums
 import com.nextcloud.talk.models.json.converters.EnumActorTypeConverter
 import com.nextcloud.talk.models.json.participants.ParticipantDto
 import com.nextcloud.talk.openconversations.data.OpenConversationsRepository
-import com.nextcloud.talk.repositories.conversations.ConversationsRepository
 import com.nextcloud.talk.repositories.unifiedsearch.UnifiedSearchRepository
 import com.nextcloud.talk.threadsoverview.data.ThreadsRepository
-import com.nextcloud.talk.ui.dialog.FilterConversationFragment.Companion.ARCHIVE
-import com.nextcloud.talk.ui.dialog.FilterConversationFragment.Companion.DEFAULT
-import com.nextcloud.talk.ui.dialog.FilterConversationFragment.Companion.MENTION
-import com.nextcloud.talk.ui.dialog.FilterConversationFragment.Companion.UNREAD
+import com.nextcloud.talk.conversationlist.ui.ConversationFilter.ARCHIVE
+import com.nextcloud.talk.conversationlist.ui.ConversationFilter.DEFAULT
+import com.nextcloud.talk.conversationlist.ui.ConversationFilter.EVENT
+import com.nextcloud.talk.conversationlist.ui.ConversationFilter.MENTION
+import com.nextcloud.talk.conversationlist.ui.ConversationFilter.UNREAD
 import com.nextcloud.talk.users.UserManager
 import com.nextcloud.talk.utils.ApiUtils
 import com.nextcloud.talk.utils.CapabilitiesUtil.hasSpreedFeatureCapability
 import com.nextcloud.talk.utils.SpreedFeatures
 import com.nextcloud.talk.utils.UserIdUtils
-import com.nextcloud.talk.utils.database.user.CurrentUserProviderOld
-import com.nextcloud.talk.utils.withRetry
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedFactory
+import dagger.assisted.AssistedInject
 import io.reactivex.Observer
 import io.reactivex.android.schedulers.AndroidSchedulers
 import io.reactivex.disposables.Disposable
 import io.reactivex.schedulers.Schedulers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,36 +65,37 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
-import javax.inject.Inject
 
-@Suppress("LongParameterList", "TooManyFunctions")
-class ConversationsListViewModel @Inject constructor(
+@Suppress("LongParameterList", "TooManyFunctions", "LargeClass")
+class ConversationsListViewModel @AssistedInject constructor(
     private val repository: OfflineConversationsRepository,
     private val threadsRepository: ThreadsRepository,
-    private val currentUserProvider: CurrentUserProviderOld,
     private val openConversationsRepository: OpenConversationsRepository,
     private val contactsRepository: ContactsRepository,
     private val unifiedSearchRepository: UnifiedSearchRepository,
     private val invitationsRepository: InvitationsRepository,
     private val arbitraryStorageManager: ArbitraryStorageManager,
     var userManager: UserManager,
-    private val conversationsRepository: ConversationsRepository,
     private val conversationListUpdater: ConversationListUpdater,
-    private val logger: Logger
+    private val conversationActionScheduler: ConversationActionScheduler,
+    private val logger: Logger,
+    @Assisted val currentUser: User
 ) : ViewModel() {
 
-    private val _currentUser = currentUserProvider.currentUser.blockingGet()
-    val currentUser: User = _currentUser
-    val credentials = ApiUtils.getCredentials(_currentUser.username, _currentUser.token) ?: ""
+    val credentials = ApiUtils.getCredentials(currentUser.username, currentUser.token) ?: ""
 
     private val searchHelper = MessageSearchHelper(unifiedSearchRepository, currentUser)
 
@@ -145,7 +154,7 @@ class ConversationsListViewModel @Inject constructor(
     val getRoomsViewState: LiveData<ViewState>
         get() = _getRoomsViewState
 
-    val getRoomsFlow = repository.roomListFlow
+    val getRoomsFlow = repository.roomListFlow(currentUser.id!!)
         .onEach { list ->
             _getRoomsViewState.value = GetRoomsSuccessState(list.isNotEmpty())
         }.catch {
@@ -154,25 +163,39 @@ class ConversationsListViewModel @Inject constructor(
 
     init {
         repository.syncErrorFlow
-            .onEach { throwable -> _getRoomsViewState.value = GetRoomsErrorState(throwable) }
+            // e.g. the sync of the account shown before switching to this one
+            .filter { syncError -> syncError.accountId == currentUser.id }
+            .onEach { syncError -> _getRoomsViewState.value = GetRoomsErrorState(syncError.throwable) }
             .launchIn(viewModelScope)
     }
 
     private val _isLoadingRooms = MutableStateFlow(true)
 
     /**
-     * True while a [getRooms] call is in progress (from start until the fetch-Job completes,
-     * i.e. after both the local-DB and the network-sync emissions have been produced).
+     * Number of [getRooms] jobs that have not completed yet. Guarded by [roomSyncsLock], together
+     * with the matching update of [_isLoadingRooms]: [getRooms] is also called off the main thread,
+     * from a background event subscriber.
+     */
+    private var roomSyncsInFlight = 0
+    private val roomSyncsLock = Any()
+
+    /**
+     * True while any [getRooms] call is in progress (from start until the last overlapping
+     * fetch-Job completes, i.e. after both the local-DB and the network-sync emissions have been
+     * produced).
      */
     val isLoadingRooms: StateFlow<Boolean> = _isLoadingRooms.asStateFlow()
 
     val getRoomsStateFlow = repository
-        .roomListFlow
+        .roomListFlow(currentUser.id!!)
         .catch { throwable ->
             Log.e(TAG, "Error observing the conversation list", throwable)
             _getRoomsViewState.value = GetRoomsErrorState(throwable)
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, listOf())
+
+    /** The conversations stored now, also those a sync stored that [getRoomsStateFlow] doesn't have yet. */
+    suspend fun storedRooms(): List<ConversationModel> = repository.roomListFlow(currentUser.id!!).first()
 
     /**
      * Drives the shimmer skeleton visibility. Visible while rooms are still being loaded for
@@ -206,9 +229,25 @@ class ConversationsListViewModel @Inject constructor(
      * that the next explicit search always runs.
      */
     private var lastSearchedFilter: String = ""
+    private var lastSearchedConversationsOnly = false
+
+    /**
+     * The message entries shown after "load more", which replace the first page of messages
+     * whenever a later server response rebuilds the search results.
+     */
+    private var loadedMoreMessageEntries: List<ConversationListEntry>? = null
+
+    /** Job of the running [loadMoreMessages] call, which belongs to [searchJob]. */
+    private var loadMoreJob: Job? = null
+
+    /**
+     * Whether the first page of messages of [searchJob] has arrived. Until then, a "load more"
+     * entry still shown from the previous query must not load more messages.
+     */
+    private var areMessagesLoaded = false
 
     private val _filterStateFlow = MutableStateFlow<Map<String, Boolean>>(
-        mapOf(MENTION to false, UNREAD to false, ARCHIVE to false, DEFAULT to true)
+        mapOf(MENTION to false, UNREAD to false, ARCHIVE to false, EVENT to false, DEFAULT to true)
     )
     val filterStateFlow: StateFlow<Map<String, Boolean>> = _filterStateFlow.asStateFlow()
 
@@ -219,8 +258,8 @@ class ConversationsListViewModel @Inject constructor(
     val currentSearchQueryFlow: StateFlow<String> = _currentSearchQueryFlow.asStateFlow()
 
     /**
-     * True from the moment the user types a non-empty query (debounce starts) until the first
-     * set of search results arrives.  Used by the UI to distinguish "waiting for results" from
+     * True from the moment the user types a non-empty query until every
+     * server request of the search has answered.  Used by the UI to distinguish "waiting for results" from
      * "search completed with no results", so that [SearchNoResultsView] is not shown
      * prematurely during the search round-trip.
      */
@@ -243,10 +282,10 @@ class ConversationsListViewModel @Inject constructor(
 
     private val hideRoomToken = MutableStateFlow<String?>(null)
 
-    /** Tokens of rooms being left; hidden optimistically while the leave-undo snackbar is showing. */
-    private val pendingLeaveTokens = MutableStateFlow<Set<String>>(emptySet())
+    /** Tokens of rooms being left or deleted; hidden optimistically until the request finished. */
+    private val pendingRemovalTokens = MutableStateFlow<Set<String>>(emptySet())
 
-    private val excludedRoomTokens = combine(hideRoomToken, pendingLeaveTokens) { hideToken, pendingTokens ->
+    private val excludedRoomTokens = combine(hideRoomToken, pendingRemovalTokens) { hideToken, pendingTokens ->
         if (hideToken != null) pendingTokens + hideToken else pendingTokens
     }
 
@@ -278,6 +317,18 @@ class ConversationsListViewModel @Inject constructor(
         }
     }
 
+    private val _listOrderFlow = MutableStateFlow(
+        ConversationListOrder.from(currentUser.capabilities?.spreedCapability) ?: ConversationListOrder()
+    )
+
+    /** The order of the conversation list. */
+    val listOrderFlow: StateFlow<ConversationListOrder> = _listOrderFlow
+
+    /** Orders the conversation list by [order]. */
+    fun setListOrder(order: ConversationListOrder) {
+        _listOrderFlow.value = order
+    }
+
     /**
      * Single source of truth for the [ConversationList] LazyColumn.
      * Auto-reacts to rooms, filter, tag filter, search-active and search-result changes.
@@ -287,9 +338,17 @@ class ConversationsListViewModel @Inject constructor(
         _filterStateFlow,
         searchDisplayModeFlow,
         combine(_selectedTagFilterFlow, selectedTagIsFavoritesFlow, ::TagFilterSelection),
-        combine(searchResultEntries, excludedRoomTokens, ::Pair)
-    ) { rooms, filterState, searchMode, tagFilter, (searchResults, excludedTokens) ->
-        buildConversationListEntries(rooms, filterState, searchMode, tagFilter, searchResults, excludedTokens)
+        combine(searchResultEntries, excludedRoomTokens, listOrderFlow, ::Triple)
+    ) { rooms, filterState, searchMode, tagFilter, (searchResults, excludedTokens, listOrder) ->
+        buildConversationListEntries(
+            rooms,
+            filterState,
+            searchMode,
+            tagFilter,
+            searchResults,
+            excludedTokens,
+            listOrder
+        )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /**
@@ -321,6 +380,19 @@ class ConversationsListViewModel @Inject constructor(
         _filterStateFlow.value = newFilterState
     }
 
+    /** Turns the filter [key] on or off and stores it for the account. */
+    fun setFilter(key: String, isActive: Boolean) {
+        _filterStateFlow.value += key to isActive
+        viewModelScope.launch(Dispatchers.IO) {
+            arbitraryStorageManager.storeStorageSetting(
+                UserIdUtils.getIdForUser(currentUser),
+                key,
+                isActive.toString(),
+                ""
+            )
+        }
+    }
+
     /**
      * Reload filter settings from [ArbitraryStorageManager] and update [filterStateFlow].
      * Runs on IO dispatcher; [conversationListEntriesFlow] will re-emit once done.
@@ -333,10 +405,13 @@ class ConversationsListViewModel @Inject constructor(
                 .blockingGet()?.value == "true"
             val archive = arbitraryStorageManager.getStorageSetting(accountId, ARCHIVE, "")
                 .blockingGet()?.value == "true"
+            val event = arbitraryStorageManager.getStorageSetting(accountId, EVENT, "")
+                .blockingGet()?.value == "true"
             _filterStateFlow.value = mapOf(
                 MENTION to mention,
                 UNREAD to unread,
                 ARCHIVE to archive,
+                EVENT to event,
                 DEFAULT to true
             )
         }
@@ -344,28 +419,43 @@ class ConversationsListViewModel @Inject constructor(
 
     /** Cancel any active message search and clear search results. */
     fun cancelSearch() {
-        lastSearchedFilter = ""
+        cancelRunningSearch()
         _isSearchLoadingFlow.value = false
-        searchJob?.cancel()
-        searchJob = null
         searchHelper.cancelSearch()
         searchResultEntries.value = emptyList()
         _currentSearchQueryFlow.value = ""
     }
 
     /**
-     * Updates the displayed query text without triggering an immediate search.
-     * Debouncing is handled by the caller via [kotlinx.coroutines.delay] in a
-     * [androidx.compose.runtime.LaunchedEffect].
+     * Updates the displayed query text and stops the search of a previous query. The search
+     * itself is started by [getSearchQuery], which waits for a pause in typing before it sends
+     * the server requests.
      */
     fun setSearchQuery(text: String) {
         _currentSearchQueryFlow.value = text
-        if (text.isEmpty()) {
-            _isSearchLoadingFlow.value = false
-            searchResultEntries.value = emptyList()
-        } else {
-            _isSearchLoadingFlow.value = true
+        when {
+            text.isEmpty() -> {
+                cancelRunningSearch()
+                _isSearchLoadingFlow.value = false
+                searchResultEntries.value = emptyList()
+            }
+
+            text != lastSearchedFilter -> {
+                cancelRunningSearch()
+                _isSearchLoadingFlow.value = true
+            }
         }
+    }
+
+    /** Stops the search of the previous query, so that its server responses no longer replace the results. */
+    private fun cancelRunningSearch() {
+        loadMoreJob?.cancel()
+        loadMoreJob = null
+        searchJob?.cancel()
+        searchJob = null
+        lastSearchedFilter = ""
+        loadedMoreMessageEntries = null
+        areMessagesLoaded = false
     }
 
     /** Mark the SearchView as expanded (true) or collapsed (false). */
@@ -376,7 +466,7 @@ class ConversationsListViewModel @Inject constructor(
         } else {
             // Clear any stale results from a previous search so they don't
             // flash on screen before the user has typed the first character.
-            lastSearchedFilter = ""
+            cancelRunningSearch()
             _isSearchLoadingFlow.value = false
             searchResultEntries.value = emptyList()
             _currentSearchQueryFlow.value = ""
@@ -388,14 +478,14 @@ class ConversationsListViewModel @Inject constructor(
         hideRoomToken.value = token
     }
 
-    /** Optimistically hide a room while its leave-undo snackbar is showing. */
-    fun markConversationPendingLeave(token: String) {
-        pendingLeaveTokens.value = pendingLeaveTokens.value + token
+    /** Optimistically hide a room that is being left or deleted. */
+    fun markConversationPendingRemoval(token: String) {
+        pendingRemovalTokens.value = pendingRemovalTokens.value + token
     }
 
-    /** Un-hide a room, either because the leave was undone or because it finished/failed. */
-    fun clearConversationPendingLeave(token: String) {
-        pendingLeaveTokens.value = pendingLeaveTokens.value - token
+    /** Un-hide a room, either because the removal was undone or because it finished or failed. */
+    fun clearConversationPendingRemoval(token: String) {
+        pendingRemovalTokens.value = pendingRemovalTokens.value - token
     }
 
     fun getFederationInvitations() {
@@ -412,31 +502,47 @@ class ConversationsListViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Searches for [filter]. With [conversationsOnly] only the joined conversations are searched, for picking the
+     * conversation to share or forward to.
+     */
     @Suppress("LongMethod")
-    fun getSearchQuery(context: Context, filter: String) {
-        // Rotation / display-off guard: if the composition restarts (config change) the
-        // LaunchedEffect fires again with the same query.  Skip the search so the existing
-        // results are not replaced by a partial first-emit from the cold network flows.
-        if (filter == lastSearchedFilter && searchResultEntries.value.isNotEmpty()) return
+    fun getSearchQuery(context: Context, filter: String, conversationsOnly: Boolean = false) {
+        // The LaunchedEffect fires again with the same query when the composition restarts
+        // (rotation, display off). The search of that query is still running or done, because
+        // [setSearchQuery] cancels it as soon as the query changes, so it is not started again.
+        if (isStartedSearch(filter, conversationsOnly)) {
+            return
+        }
 
+        cancelRunningSearch()
         _isSearchLoadingFlow.value = true
         lastSearchedFilter = filter
-        searchJob?.cancel()
+        lastSearchedConversationsOnly = conversationsOnly
         _currentSearchQueryFlow.value = filter
         val conversationsTitle = context.resources.getString(R.string.conversations)
         val openConversationsTitle = context.resources.getString(R.string.openConversations)
         val usersTitle = context.resources.getString(R.string.nc_user)
         val messagesTitle = context.resources.getString(R.string.messages)
         val actorTypeConverter = EnumActorTypeConverter()
+        val wordPattern = """\b${Regex.escape(filter)}\b""".toRegex(RegexOption.IGNORE_CASE)
+        val sources = if (conversationsOnly) SearchSources.NONE else remoteSearchSources(filter)
 
         searchJob = viewModelScope.launch {
             combine(
                 getRoomsStateFlow,
-                openConversationsRepository.fetchOpenConversationsFlow(currentUser, filter),
-                contactsRepository.getContactsFlow(currentUser, filter),
-                getMessagesFlow(filter)
-            ) { rooms, fetchedOpenConvs, contacts, (messages, hasMore) ->
-                val localConvs = rooms
+                sources.openConversations,
+                sources.contacts,
+                sources.messages,
+                excludedRoomTokens
+            ) { rooms, pendingOpenConvs, pendingContacts, pendingMessages, excludedTokens ->
+                val isAnyRemotePending = pendingOpenConvs == null || pendingContacts == null || pendingMessages == null
+                val fetchedOpenConvs = pendingOpenConvs.orEmpty()
+                val contacts = pendingContacts.orEmpty()
+                val messages = pendingMessages?.messages.orEmpty()
+                val hasMore = pendingMessages?.hasMore == true
+                areMessagesLoaded = pendingMessages != null
+                val localConvs = searchableRooms(rooms, excludedTokens, conversationsOnly)
                     .filter { it.displayName?.contains(filter, ignoreCase = true) == true }
                     .distinctBy { it.token }
                 // Open conversations were fetched once, so a room joined afterwards would otherwise be listed twice
@@ -445,7 +551,6 @@ class ConversationsListViewModel @Inject constructor(
                     .filter { it.token !in joinedTokens }
                     .distinctBy { it.token }
                 val entries = mutableListOf<ConversationListEntry>()
-                val wordPattern = """\b${Regex.escape(filter)}\b""".toRegex(RegexOption.IGNORE_CASE)
 
                 if (localConvs.isNotEmpty()) {
                     entries.add(ConversationListEntry.Header(conversationsTitle))
@@ -484,22 +589,64 @@ class ConversationsListViewModel @Inject constructor(
                             entries.add(ConversationListEntry.ContactEntry(participant))
                         }
                 }
-                if (messages.isNotEmpty()) {
+                val messageEntries = loadedMoreMessageEntries
+                    ?: sortedByMatchQuality(
+                        messages,
+                        { it.messageExcerpt },
+                        filter,
+                        wordPattern,
+                        exactMatchEnabled = false
+                    )
+                        .map { ConversationListEntry.MessageResultEntry(it) }
+                        .plus(listOfNotNull(ConversationListEntry.LoadMore.takeIf { hasMore }))
+                if (messageEntries.any { it is ConversationListEntry.MessageResultEntry }) {
                     entries.add(ConversationListEntry.Header(messagesTitle))
-                    sortedByMatchQuality(messages, {
-                        it.messageExcerpt
-                    }, filter, wordPattern, exactMatchEnabled = false)
-                        .forEach { msg -> entries.add(ConversationListEntry.MessageResultEntry(msg)) }
                 }
-                if (hasMore) entries.add(ConversationListEntry.LoadMore)
+                entries.addAll(messageEntries)
 
-                entries.toList()
-            }.collect { results ->
+                entries.toList() to isAnyRemotePending
+            }.collect { (results, isAnyRemotePending) ->
                 searchResultEntries.emit(results)
-                _isSearchLoadingFlow.value = false
+                _isSearchLoadingFlow.value = isAnyRemotePending
             }
         }
     }
+
+    private fun isStartedSearch(filter: String, conversationsOnly: Boolean): Boolean =
+        filter == lastSearchedFilter && conversationsOnly == lastSearchedConversationsOnly && searchJob != null
+
+    /**
+     * While picking a conversation only the ones that can be shared or forwarded to are searchable, as in the
+     * unfiltered list.
+     */
+    private fun searchableRooms(
+        rooms: List<ConversationModel>,
+        excludedTokens: Set<String>,
+        conversationsOnly: Boolean
+    ): List<ConversationModel> =
+        if (conversationsOnly) {
+            baseFilterRooms(rooms, emptyMap(), SearchDisplayMode.ALL_CONVERSATIONS, excludedTokens)
+        } else {
+            rooms.filter { it.token !in excludedTokens }
+        }
+
+    /**
+     * Starts the server request only once the query has stayed unchanged for [SEARCH_DEBOUNCE_MS],
+     * so that typing does not send a request per keystroke. Changing the query cancels the search
+     * while it still waits.
+     */
+    private fun <T> Flow<T>.afterTypingPause(): Flow<T> = onStart { delay(SEARCH_DEBOUNCE_MS) }
+
+    /**
+     * Emits null at once so that [combine] does not wait for the server before showing local results.
+     * A failed request emits [onError] so that it does not stay pending.
+     */
+    private fun <T : Any> Flow<T>.pendingUntilLoaded(onError: T): Flow<T?> =
+        onStart<T?> { emit(null) }
+            .catch { e ->
+                Log.e(TAG, "Search request failed", e)
+                emit(onError)
+            }
 
     // Sort keys in order:
     //   1. tier: 0 = exact title, 1 = starts with filter, 2 = whole-word match, 3 = substring
@@ -534,16 +681,55 @@ class ConversationsListViewModel @Inject constructor(
             )
         )
 
+    /** The server-side lookups of a search, besides the joined conversations, each emitting null while pending. */
+    private class SearchSources(
+        val openConversations: Flow<List<ConversationDto>?>,
+        val contacts: Flow<List<AutocompleteUserDto>?>,
+        val messages: Flow<MessageSearchResults?>
+    ) {
+        companion object {
+            val NONE =
+                SearchSources(
+                    flowOf(emptyList()),
+                    flowOf(emptyList()),
+                    flowOf(MessageSearchResults(emptyList(), false))
+                )
+        }
+    }
+
+    private fun remoteSearchSources(filter: String) =
+        SearchSources(
+            openConversationsRepository.fetchOpenConversationsFlow(currentUser, filter)
+                .afterTypingPause()
+                .pendingUntilLoaded(emptyList()),
+            contactsRepository.getContactsFlow(currentUser, filter)
+                .afterTypingPause()
+                .pendingUntilLoaded(emptyList()),
+            getMessagesFlow(filter)
+                .afterTypingPause()
+                .pendingUntilLoaded(MessageSearchResults(emptyList(), false))
+        )
+
     private fun getMessagesFlow(search: String): Flow<MessageSearchResults> =
         flow {
             emit(searchHelper.startMessageSearch(search))
         }.flowOn(Dispatchers.IO)
 
     fun loadMoreMessages(context: Context) {
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                searchHelper.loadMore()
-            } ?: return@launch
+        if (!areMessagesLoaded || loadMoreJob?.isActive == true) return
+        loadMoreJob = viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) { searchHelper.loadMore() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (@Suppress("Detekt.TooGenericExceptionCaught") e: Exception) {
+                Log.e(TAG, "Loading more messages failed", e)
+                null
+            }
+            if (result == null) {
+                removeLoadMoreEntry()
+                return@launch
+            }
 
             val newEntries: List<ConversationListEntry> =
                 result.messages.map { ConversationListEntry.MessageResultEntry(it) }
@@ -552,6 +738,7 @@ class ConversationsListViewModel @Inject constructor(
             } else {
                 newEntries
             }
+            loadedMoreMessageEntries = entriesWithLoadMore
 
             searchResultEntries.update { current ->
                 val withoutOld = current.filter { entry ->
@@ -563,20 +750,91 @@ class ConversationsListViewModel @Inject constructor(
         }
     }
 
-    fun getRooms(user: User) {
+    /** Removes the "load more" entry, as the message search can't continue after a failed request. */
+    private fun removeLoadMoreEntry() {
+        val entries = searchResultEntries.value.filterNot { it is ConversationListEntry.LoadMore }
+        loadedMoreMessageEntries = entries.filterIsInstance<ConversationListEntry.MessageResultEntry>()
+        searchResultEntries.value = entries
+    }
+
+    /**
+     * Refreshes the conversation list, unless a room list sync is already running, a search is
+     * open, or the sync would fetch the whole list without the refresh cadence calling for it.
+     *
+     * The in-flight check covers the room list request only: [getRooms] completes once the list is
+     * stored and leaves the message catch-up running, so a tick can start while messages of the
+     * previous one are still being fetched. That is deliberate - the list is what this refreshes.
+     *
+     * Whether a sync is due is read from stored state, and a read that fails must not take the
+     * refresh loop with it: this runs every tick for as long as the screen is open, and an
+     * exception would escape the loop's scope rather than skip one refresh. That read suspends, so
+     * it is done before the other checks: a sync or a search started while it runs is still seen.
+     */
+    suspend fun refreshRoomsIfIdle(user: User) {
+        val syncDue = isPeriodicSyncDue(user)
+        when {
+            _isLoadingRooms.value ->
+                Log.d(TAG, "Foreground refresh skipped: a room list sync is already in flight")
+
+            _isSearchActiveFlow.value ->
+                Log.d(TAG, "Foreground refresh skipped: a search is active")
+
+            !syncDue ->
+                Log.d(TAG, "Foreground refresh skipped: no delta available and no full sync due")
+
+            else -> getRooms(user)
+        }
+    }
+
+    /** Whether the cadence calls for a sync, treating a failed read of the stored state as yes. */
+    private suspend fun isPeriodicSyncDue(user: User): Boolean =
+        runCatching { repository.isPeriodicSyncDue(user) }.getOrElse { throwable ->
+            if (throwable is CancellationException) throw throwable
+            Log.w(TAG, "Could not read when the last sync was, refreshing anyway", throwable)
+            true
+        }
+
+    fun getRooms(user: User, forceFullSync: Boolean = false): Job {
         val startNanoTime = System.nanoTime()
         Log.d(TAG, "fetchData - getRooms - calling: $startNanoTime")
-        _isLoadingRooms.value = true
-        val job = repository.getRooms(user)
+        val job = repository.getRooms(user, forceFullSync)
+        // overlapping syncs (resume, pull to refresh, a refresh tick) must not end the loading
+        // state while another one is still running, or pull to refresh stops spinning too early
+        synchronized(roomSyncsLock) {
+            roomSyncsInFlight++
+            _isLoadingRooms.value = true
+        }
+        viewModelScope.launch {
+            try {
+                job.join()
+            } finally {
+                synchronized(roomSyncsLock) {
+                    roomSyncsInFlight--
+                    if (roomSyncsInFlight == 0) {
+                        _isLoadingRooms.value = false
+                    }
+                }
+            }
+        }
+        return job
+    }
+
+    /**
+     * Keeps a conversation the user left or deleted out of the list until the sync that drops it for
+     * good has landed, so it cannot flash back in between the request succeeding and the list
+     * catching up.
+     */
+    fun onConversationRemoved(user: User, token: String) {
+        val job = getRooms(user, forceFullSync = true)
         viewModelScope.launch {
             job.join()
-            _isLoadingRooms.value = false
+            clearConversationPendingRemoval(token)
         }
     }
 
     fun checkIfThreadsExist() {
         val limitForFollowedThreadsExistenceCheck = 1
-        val accountId = UserIdUtils.getIdForUser(currentUserProvider.currentUser.blockingGet())
+        val accountId = UserIdUtils.getIdForUser(currentUser)
 
         fun isLastCheckTooOld(lastCheckDate: Long): Boolean {
             val currentTimeMillis = System.currentTimeMillis()
@@ -688,7 +946,8 @@ class ConversationsListViewModel @Inject constructor(
         searchMode: SearchDisplayMode,
         tagFilter: TagFilterSelection,
         searchResults: List<ConversationListEntry>,
-        excludedTokens: Set<String>
+        excludedTokens: Set<String>,
+        listOrder: ConversationListOrder
     ): List<ConversationListEntry> {
         if (searchMode == SearchDisplayMode.RESULTS) return searchResults
 
@@ -702,15 +961,12 @@ class ConversationsListViewModel @Inject constructor(
             }
         }
 
-        val sorted = filtered.sortedWith(
-            compareByDescending<ConversationModel> { it.favorite }
-                .thenByDescending { it.lastActivity }
-        )
+        val sorted = filtered.sortedWith(listOrder.comparator())
         return sorted.distinctBy { it.token }.map { ConversationListEntry.ConversationEntry(it) }
     }
 
     /**
-     * Applies the hidden-room/lobby rules and the current filter chips (mention/unread/archive),
+     * Applies the hidden-room/lobby rules and the current filter chips (mention/unread/meetings/archive),
      * but not the tag filter. Shared by [buildConversationListEntries] and [visibleRoomsFlow] so
      * that both the list content and the tag-chip visibility agree on what "visible" means.
      */
@@ -722,7 +978,8 @@ class ConversationsListViewModel @Inject constructor(
     ): List<ConversationModel> {
         val hasFilterEnabled = filterState[MENTION] == true ||
             filterState[UNREAD] == true ||
-            filterState[ARCHIVE] == true
+            filterState[ARCHIVE] == true ||
+            filterState[EVENT] == true
 
         var filtered = rooms
             .filter { it.token !in excludedTokens }
@@ -759,6 +1016,7 @@ class ConversationsListViewModel @Inject constructor(
                                 (conversation.unreadMessages > 0)
                             )
                     UNREAD -> result = result && (conversation.unreadMessages > 0)
+                    EVENT -> result = result && conversation.objectType == ConversationEnums.ObjectType.EVENT
                     DEFAULT -> result = if (filterState[ARCHIVE] == true) {
                         result && conversation.hasArchived
                     } else {
@@ -781,67 +1039,6 @@ class ConversationsListViewModel @Inject constructor(
         _readUnreadState.value = ConversationReadUnreadUiState.None
     }
 
-    @Suppress("Detekt.TooGenericExceptionCaught")
-    fun markConversationAsRead(conversation: ConversationModel) {
-        val original = conversation.copy()
-        val optimistic = conversation.copy(unreadMessages = 0, unreadMention = false, unreadMentionDirect = false)
-        val messageId = if (conversation.remoteServer.isNullOrEmpty()) conversation.lastMessage?.id?.toInt() else null
-        val apiVersion = ApiUtils.getChatApiVersion(
-            currentUser.capabilities?.spreedCapability!!,
-            intArrayOf(ApiUtils.API_V1)
-        )
-        val url = ApiUtils.getUrlForChatReadMarker(apiVersion, currentUser.baseUrl, conversation.token)
-        viewModelScope.launch {
-            messageId?.let { conversationListUpdater.markPendingReadMarker(conversation.internalId, it) }
-            withContext(Dispatchers.IO) {
-                repository.updateConversation(optimistic)
-            }
-            try {
-                withContext(Dispatchers.IO) {
-                    withRetry(1) { conversationsRepository.markConversationAsRead(credentials, url, messageId) }
-                }
-                _readUnreadState.value = ConversationReadUnreadUiState.Success
-            } catch (e: Exception) {
-                logger.e(TAG, "Failed to mark conversation as read", e)
-                messageId?.let { conversationListUpdater.clearPendingReadMarker(conversation.internalId, it) }
-                withContext(Dispatchers.IO) {
-                    repository.updateConversation(original)
-                }
-                _readUnreadState.value = ConversationReadUnreadUiState.Error
-            }
-        }
-    }
-
-    @Suppress("Detekt.TooGenericExceptionCaught")
-    fun markConversationAsUnread(conversation: ConversationModel) {
-        val original = conversation.copy()
-        val optimistic = conversation.copy(unreadMessages = 1)
-        val apiVersion = ApiUtils.getChatApiVersion(
-            currentUser.capabilities?.spreedCapability!!,
-            intArrayOf(ApiUtils.API_V1)
-        )
-        val url = ApiUtils.getUrlForChatReadMarker(apiVersion, currentUser.baseUrl, conversation.token)
-        viewModelScope.launch {
-            conversationListUpdater.markPendingUnread(conversation.internalId)
-            withContext(Dispatchers.IO) {
-                repository.updateConversation(optimistic)
-            }
-            try {
-                withContext(Dispatchers.IO) {
-                    withRetry(1) { conversationsRepository.markConversationAsUnread(credentials, url) }
-                }
-                _readUnreadState.value = ConversationReadUnreadUiState.Success
-            } catch (e: Exception) {
-                logger.e(TAG, "Failed to mark conversation as unread", e)
-                conversationListUpdater.clearPendingUnread(conversation.internalId)
-                withContext(Dispatchers.IO) {
-                    repository.updateConversation(original)
-                }
-                _readUnreadState.value = ConversationReadUnreadUiState.Error
-            }
-        }
-    }
-
     fun resetFavoriteState() {
         _favoriteState.value = FavoriteUiState.None
     }
@@ -850,92 +1047,126 @@ class ConversationsListViewModel @Inject constructor(
         _archiveState.value = ArchiveUiState.None
     }
 
-    @Suppress("Detekt.TooGenericExceptionCaught")
+    fun markConversationAsRead(conversation: ConversationModel) {
+        // a federated conversation sends no message id, so the server marks it read up to its last message
+        val lastReadMessage =
+            if (conversation.remoteServer.isNullOrEmpty()) conversation.lastMessage?.id?.toInt() else null
+        applyAndSend(
+            action = ConversationAction.MarkRead(lastReadMessage),
+            original = conversation,
+            optimistic = conversation.copy(unreadMessages = 0, unreadMention = false, unreadMentionDirect = false),
+            onApplied = { _readUnreadState.value = ConversationReadUnreadUiState.Success },
+            onFailed = { _readUnreadState.value = ConversationReadUnreadUiState.Error }
+        )
+    }
+
+    fun markConversationAsUnread(conversation: ConversationModel) {
+        applyAndSend(
+            action = ConversationAction.MarkUnread,
+            original = conversation,
+            optimistic = conversation.copy(unreadMessages = 1),
+            onApplied = { _readUnreadState.value = ConversationReadUnreadUiState.Success },
+            onFailed = { _readUnreadState.value = ConversationReadUnreadUiState.Error }
+        )
+    }
+
     fun toggleConversationArchive(conversation: ConversationModel) {
-        val original = conversation.copy()
         val desiredArchived = !conversation.hasArchived
-        val optimistic = conversation.copy(hasArchived = desiredArchived)
-        val apiVersion = ApiUtils.getConversationApiVersion(currentUser, intArrayOf(ApiUtils.API_V4, ApiUtils.API_V1))
-        val url = ApiUtils.getUrlForArchive(apiVersion, currentUser.baseUrl, conversation.token)
-        viewModelScope.launch {
-            conversationListUpdater.markPendingArchived(conversation.internalId, desiredArchived)
-            withContext(Dispatchers.IO) {
-                repository.updateConversation(optimistic)
-            }
-            try {
-                withContext(Dispatchers.IO) {
-                    withRetry(1) {
-                        if (desiredArchived) {
-                            conversationsRepository.archiveConversation(credentials, url)
-                        } else {
-                            conversationsRepository.unarchiveConversation(credentials, url)
-                        }
-                    }
-                }
-                _archiveState.value = ArchiveUiState.Success(desiredArchived, conversation.displayName)
-            } catch (e: Exception) {
-                logger.e(TAG, "Failed to toggle conversation archive state", e)
-                conversationListUpdater.clearPendingArchived(conversation.internalId, desiredArchived)
-                withContext(Dispatchers.IO) {
-                    repository.updateConversation(original)
-                }
-                _archiveState.value = ArchiveUiState.Error
-            }
-        }
+        applyAndSend(
+            action = ConversationAction.Archive(desiredArchived),
+            original = conversation,
+            optimistic = conversation.copy(hasArchived = desiredArchived),
+            onApplied = { _archiveState.value = ArchiveUiState.Success(desiredArchived, conversation.displayName) },
+            onFailed = { _archiveState.value = ArchiveUiState.Error }
+        )
     }
 
-    @Suppress("Detekt.TooGenericExceptionCaught")
     fun addConversationToFavorites(conversation: ConversationModel) {
-        val original = conversation.copy()
-        val optimistic = conversation.copy(favorite = true)
-        val apiVersion = ApiUtils.getConversationApiVersion(currentUser, intArrayOf(ApiUtils.API_V4, ApiUtils.API_V1))
-        val url = ApiUtils.getUrlForRoomFavorite(apiVersion, currentUser.baseUrl, conversation.token)
+        setFavorite(conversation, favorite = true)
+    }
+
+    fun removeConversationFromFavorites(conversation: ConversationModel) {
+        setFavorite(conversation, favorite = false)
+    }
+
+    private fun setFavorite(conversation: ConversationModel, favorite: Boolean) {
+        applyAndSend(
+            action = ConversationAction.Favorite(favorite),
+            original = conversation,
+            optimistic = conversation.copy(favorite = favorite),
+            onApplied = { _favoriteState.value = FavoriteUiState.Success },
+            onFailed = { _favoriteState.value = FavoriteUiState.Error }
+        )
+    }
+
+    /**
+     * Sends [action] through [ConversationActionScheduler] and shows [optimistic] meanwhile.
+     *
+     * - The guard is set first, so a worker that is done at once finds it to release.
+     * - The work is enqueued outside [viewModelScope], so leaving the screen cannot keep it from being sent.
+     * - Showing the change and waiting only happen while the screen is there. If the worker gives up, [original]
+     *   is put back and [onFailed] is called; if the screen is gone by then, the next sync restores it instead.
+     */
+    private fun applyAndSend(
+        action: ConversationAction,
+        original: ConversationModel,
+        optimistic: ConversationModel,
+        onApplied: () -> Unit,
+        onFailed: () -> Unit
+    ) {
+        markPending(original.internalId, action)
+        val workId = conversationActionScheduler.enqueue(currentUser.id!!, original.token, action)
+
         viewModelScope.launch {
-            conversationListUpdater.markPendingFavorite(conversation.internalId, favorite = true)
-            withContext(Dispatchers.IO) {
-                repository.updateConversation(optimistic)
-            }
-            try {
-                withContext(Dispatchers.IO) {
-                    withRetry(1) { conversationsRepository.addConversationToFavorites(credentials, url) }
-                }
-                _favoriteState.value = FavoriteUiState.Success
-            } catch (e: Exception) {
-                logger.e(TAG, "Failed to add conversation to favorites", e)
-                conversationListUpdater.clearPendingFavorite(conversation.internalId, favorite = true)
-                withContext(Dispatchers.IO) {
-                    repository.updateConversation(original)
-                }
-                _favoriteState.value = FavoriteUiState.Error
+            applyLocally(optimistic)
+            onApplied()
+
+            if (conversationActionScheduler.awaitWorkerGaveUp(workId)) {
+                logger.e(TAG, "Failed to send $action for a conversation")
+                restore(original, action)
+                onFailed()
             }
         }
     }
 
-    @Suppress("Detekt.TooGenericExceptionCaught")
-    fun removeConversationFromFavorites(conversation: ConversationModel) {
-        val original = conversation.copy()
-        val optimistic = conversation.copy(favorite = false)
-        val apiVersion = ApiUtils.getConversationApiVersion(currentUser, intArrayOf(ApiUtils.API_V4, ApiUtils.API_V1))
-        val url = ApiUtils.getUrlForRoomFavorite(apiVersion, currentUser.baseUrl, conversation.token)
-        viewModelScope.launch {
-            conversationListUpdater.markPendingFavorite(conversation.internalId, favorite = false)
-            withContext(Dispatchers.IO) {
-                repository.updateConversation(optimistic)
-            }
-            try {
-                withContext(Dispatchers.IO) {
-                    withRetry(1) { conversationsRepository.removeConversationFromFavorites(credentials, url) }
-                }
-                _favoriteState.value = FavoriteUiState.Success
-            } catch (e: Exception) {
-                logger.e(TAG, "Failed to remove conversation from favorites", e)
-                conversationListUpdater.clearPendingFavorite(conversation.internalId, favorite = false)
-                withContext(Dispatchers.IO) {
-                    repository.updateConversation(original)
-                }
-                _favoriteState.value = FavoriteUiState.Error
-            }
+    /** Sets the guard for [action]; the worker releases it once the change went through or failed. */
+    private fun markPending(internalConversationId: String, action: ConversationAction) {
+        when (action) {
+            is ConversationAction.MarkRead ->
+                conversationListUpdater.switchToPendingMarkAsRead(internalConversationId, action.lastReadMessage)
+            ConversationAction.MarkUnread ->
+                conversationListUpdater.switchToPendingMarkAsUnread(internalConversationId)
+            is ConversationAction.Favorite ->
+                conversationListUpdater.markPendingFavorite(internalConversationId, action.favorite)
+            is ConversationAction.Archive ->
+                conversationListUpdater.markPendingArchived(internalConversationId, action.archived)
         }
+    }
+
+    private suspend fun applyLocally(conversation: ConversationModel) {
+        withContext(Dispatchers.IO) { repository.updateConversation(conversation) }
+    }
+
+    /**
+     * Puts back only the field [action] owns, on top of whatever the entry holds by now. Each action is
+     * carried by its own work, so writing the whole captured conversation back would undo a different
+     * action that succeeded while this one was still in flight.
+     */
+    @VisibleForTesting
+    internal suspend fun restore(original: ConversationModel, action: ConversationAction) {
+        val current = repository.getLocallyStoredConversation(currentUser, original.token) ?: original
+        applyLocally(
+            when (action) {
+                is ConversationAction.MarkRead -> current.copy(
+                    unreadMessages = original.unreadMessages,
+                    unreadMention = original.unreadMention,
+                    unreadMentionDirect = original.unreadMentionDirect
+                )
+                ConversationAction.MarkUnread -> current.copy(unreadMessages = original.unreadMessages)
+                is ConversationAction.Favorite -> current.copy(favorite = original.favorite)
+                is ConversationAction.Archive -> current.copy(hasArchived = original.hasArchived)
+            }
+        )
     }
 
     inner class FederatedInvitationsObserver : Observer<InvitationsModel> {
@@ -944,8 +1175,6 @@ class ConversationsListViewModel @Inject constructor(
         }
 
         override fun onNext(invitationsModel: InvitationsModel) {
-            val currentUser = currentUserProvider.currentUser.blockingGet()
-
             if (invitationsModel.user.userId?.equals(currentUser.userId) == true &&
                 invitationsModel.user.baseUrl?.equals(currentUser.baseUrl) == true
             ) {
@@ -966,6 +1195,11 @@ class ConversationsListViewModel @Inject constructor(
         }
     }
 
+    @AssistedFactory
+    interface Factory {
+        fun build(user: User): ConversationsListViewModel
+    }
+
     companion object {
         private val TAG = ConversationsListViewModel::class.java.simpleName
         const val FOLLOWED_THREADS_EXIST_LAST_CHECK = "FOLLOWED_THREADS_EXIST_LAST_CHECK"
@@ -976,6 +1210,7 @@ class ConversationsListViewModel @Inject constructor(
         private const val MATCH_RANK_PREFIX = 1
         private const val MATCH_RANK_WORD = 2
         private const val MATCH_RANK_NONE = 3
+        private const val SEARCH_DEBOUNCE_MS = 300L
         private const val SINGLE_USER_RANK = 0
         private const val MULTI_USER_RANK = 1
     }

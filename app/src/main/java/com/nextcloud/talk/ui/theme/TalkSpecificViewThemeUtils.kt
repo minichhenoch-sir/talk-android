@@ -47,7 +47,6 @@ import com.nextcloud.android.common.ui.util.buildColorStateList
 import com.nextcloud.talk.R
 import com.nextcloud.talk.chat.data.model.ChatMessage
 import com.nextcloud.talk.databinding.ReactionsInsideMessageBinding
-import com.nextcloud.talk.ui.MicInputCloud
 import com.nextcloud.talk.ui.StatusDrawable
 import com.nextcloud.talk.ui.WaveformSeekBar
 import com.nextcloud.talk.utils.DisplayUtils
@@ -55,7 +54,7 @@ import com.nextcloud.talk.utils.DrawableUtils
 import com.nextcloud.talk.utils.message.MessageUtils
 import dynamiccolor.DynamicScheme
 import dynamiccolor.MaterialDynamicColors
-import eu.davidea.flexibleadapter.utils.FlexibleUtils
+import java.util.Locale
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
@@ -293,12 +292,6 @@ class TalkSpecificViewThemeUtils @Inject constructor(
         }
     }
 
-    fun themeMicInputCloud(micInputCloud: MicInputCloud) {
-        withScheme(micInputCloud) { scheme ->
-            micInputCloud.setColor(dynamicColor.primary().getArgb(scheme))
-        }
-    }
-
     fun themeWaveFormSeekBar(waveformSeekBar: WaveformSeekBar) {
         withScheme(waveformSeekBar) { scheme ->
             waveformSeekBar.thumb.colorFilter =
@@ -343,8 +336,8 @@ class TalkSpecificViewThemeUtils @Inject constructor(
     fun themeAndHighlightText(textView: TextView, originalText: String?, c: String?) {
         withScheme(textView) { scheme ->
             var constraint = c
-            constraint = FlexibleUtils.toLowerCase(constraint)
-            var start = FlexibleUtils.toLowerCase(originalText).indexOf(constraint)
+            constraint = (constraint ?: "").lowercase(Locale.getDefault())
+            var start = (originalText ?: "").lowercase(Locale.getDefault()).indexOf(constraint)
             if (start != -1) {
                 val spanText = Spannable.Factory.getInstance().newSpannable(originalText)
                 do {
@@ -356,7 +349,7 @@ class TalkSpecificViewThemeUtils @Inject constructor(
                         Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
                     )
                     spanText.setSpan(StyleSpan(Typeface.BOLD), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    start = FlexibleUtils.toLowerCase(originalText)
+                    start = (originalText ?: "").lowercase(Locale.getDefault())
                         .indexOf(constraint, end + 1) // +1 skips the consecutive span
                 } while (start != -1)
                 textView.setText(spanText, TextView.BufferType.SPANNABLE)

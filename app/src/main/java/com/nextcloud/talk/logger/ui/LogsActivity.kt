@@ -47,7 +47,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -66,7 +65,6 @@ import com.nextcloud.talk.errorhandling.saveLogsAsZip
 import com.nextcloud.talk.logger.Level
 import com.nextcloud.talk.logger.LogEntry
 import com.nextcloud.talk.logger.LogsRepository
-import com.nextcloud.talk.users.UserManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -78,9 +76,6 @@ class LogsActivity : BaseActivity() {
 
     @Inject
     lateinit var viewModelFactory: ViewModelProvider.Factory
-
-    @Inject
-    lateinit var userManager: UserManager
 
     @Inject
     lateinit var logsRepository: LogsRepository
@@ -211,7 +206,7 @@ private fun LogsContent(
     }
     Column(
         modifier = Modifier
-            .background(colorResource(R.color.bg_default))
+            .background(MaterialTheme.colorScheme.surface)
             .padding(paddingValues)
             .fillMaxSize()
     ) {

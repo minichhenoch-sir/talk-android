@@ -8,6 +8,7 @@ package com.nextcloud.talk.jobs
 
 import android.content.Context
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -27,6 +28,8 @@ import com.nextcloud.talk.users.UserManager
 import com.nextcloud.talk.utils.ApiUtils
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_INTERNAL_USER_ID
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_ROOM_TOKEN
+import kotlinx.coroutines.CancellationException
+import retrofit2.Response
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
@@ -72,7 +75,9 @@ class ReadMarkerSyncWorker(context: Context, workerParams: WorkerParameters) :
         }
     }
 
-    private suspend fun sendReadMarker(userId: Long, roomToken: String, lastReadMessage: Int): Result {
+    @VisibleForTesting
+    @Suppress("TooGenericExceptionCaught")
+    internal suspend fun sendReadMarker(userId: Long, roomToken: String, lastReadMessage: Int): Result {
         val user = userManager.getUserWithId(userId)
         val credentials = user?.let { ApiUtils.getCredentials(it.username, it.token) }
         if (user == null || credentials == null) {
@@ -80,23 +85,48 @@ class ReadMarkerSyncWorker(context: Context, workerParams: WorkerParameters) :
             return fail(userId, roomToken, lastReadMessage)
         }
 
-        val sent = runCatching {
+        // not runCatching: it catches the CancellationException of work that marking read or unread in
+        // the list replaced, and giving up then releases the guard that replacement has just set
+        val response = try {
             val url = ApiUtils.getUrlForChatReadMarker(
                 ApiUtils.getChatApiVersion(user.capabilities!!.spreedCapability!!, intArrayOf(ApiUtils.API_V1)),
                 user.baseUrl!!,
                 roomToken
             )
-            chatNetworkDataSource.setChatReadMarker(credentials, url, lastReadMessage).blockingSingle()
-        }.onFailure { throwable ->
-            Log.w(TAG, "Read marker $lastReadMessage for room $roomToken could not be sent: $throwable")
-        }.isSuccess
+            Log.d(TAG, "Sending read marker $lastReadMessage for room $roomToken")
+            val httpResponse = chatNetworkDataSource.setChatReadMarker(credentials, url, lastReadMessage)
+            check(httpResponse.isSuccessful) { "HTTP ${httpResponse.code()}" }
+            httpResponse
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Read marker $lastReadMessage for room $roomToken could not be sent: $e")
+            null
+        }
 
-        return if (sent) {
+        return if (response != null) {
             Log.d(TAG, "Read marker $lastReadMessage sent for room $roomToken")
+            storeLastCommonRead(userId, roomToken, response)
             Result.success()
         } else {
             Log.w(TAG, "Sending read marker for room $roomToken failed (attempt ${runAttemptCount + 1})")
             retryOrFail(userId, roomToken, lastReadMessage)
+        }
+    }
+
+    /**
+     * The marker has reached the server by now, so a failure here must not send it again: the value
+     * only saves a request, and the next room list sync brings it anyway.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun storeLastCommonRead(userId: Long, roomToken: String, response: Response<*>) {
+        val lastCommonRead = lastCommonReadOf(response) ?: return
+        try {
+            conversationListUpdater.updateLastCommonRead("$userId@$roomToken", lastCommonRead)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Last common read $lastCommonRead for room $roomToken could not be stored: $e")
         }
     }
 
@@ -108,6 +138,12 @@ class ReadMarkerSyncWorker(context: Context, workerParams: WorkerParameters) :
         }
 
     private fun fail(userId: Long, roomToken: String, lastReadMessage: Int): Result {
+        // blockingSingle() does not observe cancellation, so work that was replaced can still arrive
+        // here; the guards are the replacement's by then
+        if (isStopped) {
+            return Result.failure()
+        }
+
         val internalConversationId = "$userId@$roomToken"
         conversationListUpdater.clearPendingReadMarker(internalConversationId, lastReadMessage)
         // a marker that never reached the server must not keep a locally marked-as-unread conversation
@@ -120,8 +156,21 @@ class ReadMarkerSyncWorker(context: Context, workerParams: WorkerParameters) :
         private val TAG: String = ReadMarkerSyncWorker::class.java.simpleName
         private const val KEY_LAST_READ_MESSAGE = "KEY_LAST_READ_MESSAGE"
         private const val MAX_RUN_ATTEMPTS = 3
+        private const val LAST_COMMON_READ_HEADER = "X-Chat-Last-Common-Read"
+
+        /**
+         * The last message read by all participants, which the server sends along with the answer to a
+         * read marker; null when the header is missing or not a number.
+         */
+        internal fun lastCommonReadOf(response: Response<*>): Int? =
+            response.headers()[LAST_COMMON_READ_HEADER]?.toIntOrNull()
 
         fun enqueue(context: Context, userId: Long, roomToken: String, lastReadMessage: Int) {
+            Log.d(
+                TAG,
+                "Enqueuing read marker sync work for userId=$userId, roomToken=$roomToken, " +
+                    "lastReadMessage=$lastReadMessage"
+            )
             val data = Data.Builder()
                 .putLong(KEY_INTERNAL_USER_ID, userId)
                 .putString(KEY_ROOM_TOKEN, roomToken)
@@ -135,10 +184,17 @@ class ReadMarkerSyncWorker(context: Context, workerParams: WorkerParameters) :
                 .build()
 
             WorkManager.getInstance(context).enqueueUniqueWork(
-                "read-marker-sync-$userId@$roomToken",
+                uniqueWorkName(userId, roomToken),
                 ExistingWorkPolicy.REPLACE,
                 readMarkerWork
             )
         }
+
+        /**
+         * The one slot a room's read state goes through. [ConversationActionWorker] marks read and unread
+         * under it as well, so whichever of them the user did last replaces the others instead of racing
+         * them to the server.
+         */
+        fun uniqueWorkName(userId: Long, roomToken: String): String = "read-marker-sync-$userId@$roomToken"
     }
 }

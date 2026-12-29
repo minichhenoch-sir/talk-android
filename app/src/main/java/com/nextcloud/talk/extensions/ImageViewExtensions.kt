@@ -38,7 +38,6 @@ import coil.result
 import coil.transform.CircleCropTransformation
 import coil.transform.RoundedCornersTransformation
 import com.nextcloud.talk.R
-import com.nextcloud.talk.chat.data.model.ChatMessage
 import com.nextcloud.talk.data.user.model.User
 import com.nextcloud.talk.models.domain.ConversationModel
 import com.nextcloud.talk.models.json.conversations.ConversationDto
@@ -49,6 +48,7 @@ import com.nextcloud.talk.utils.ActorAvatar
 import com.nextcloud.talk.utils.ApiUtils
 import com.nextcloud.talk.utils.CharacterAvatarUtils
 import com.nextcloud.talk.utils.DisplayUtils
+import com.nextcloud.talk.utils.UriUtils
 import kotlin.math.min
 
 private const val ROUNDING_PIXEL = 16f
@@ -127,22 +127,6 @@ fun ImageView.loadUserAvatar(
     return loadAvatarInternal(user, imageRequestUri, ignoreCache, null)
 }
 
-fun ImageView.loadFederatedUserAvatar(message: ChatMessage): io.reactivex.disposables.Disposable {
-    val cloudId = message.actorId!!
-    val darkTheme = if (DisplayUtils.isDarkModeOn(context)) 1 else 0
-    val ignoreCache = false
-    val requestBigSize = true
-    return loadFederatedUserAvatar(
-        message.activeUser!!,
-        message.activeUser!!.baseUrl!!,
-        message.token!!,
-        cloudId,
-        darkTheme,
-        requestBigSize,
-        ignoreCache
-    )
-}
-
 @Suppress("LongParameterList")
 fun ImageView.loadFederatedUserAvatar(
     user: User,
@@ -213,11 +197,6 @@ private fun ImageView.loadAvatarInternal(
 fun ImageView.loadAvatarWithUrl(user: User? = null, url: String): io.reactivex.disposables.Disposable =
     loadAvatarInternal(user, url, false, null)
 
-fun ImageView.loadPhoneAvatar(viewThemeUtils: ViewThemeUtils): io.reactivex.disposables.Disposable {
-    val drawable = viewThemeUtils.talk.themePlaceholderAvatar(this, R.drawable.ic_phone_small)
-    return loadUserAvatar(drawable)
-}
-
 fun ImageView.loadThumbnail(url: String, user: User): io.reactivex.disposables.Disposable {
     val requestBuilder = ImageRequest.Builder(context)
         .data(url)
@@ -230,7 +209,7 @@ fun ImageView.loadThumbnail(url: String, user: User): io.reactivex.disposables.D
     layers[1] = ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)
     requestBuilder.placeholder(LayerDrawable(layers))
 
-    if (url.startsWith(user.baseUrl!!) &&
+    if (UriUtils.isOnServer(url, user.baseUrl!!) &&
         (url.contains("index.php/core/preview") || url.contains("/avatar/") || url.contains("remote.php/dav/"))
     ) {
         requestBuilder.addHeader(
@@ -256,7 +235,7 @@ fun ImageView.loadImage(url: String, user: User, placeholder: Drawable? = null):
         .error(finalPlaceholder)
         .transformations(RoundedCornersTransformation(ROUNDING_PIXEL, ROUNDING_PIXEL, ROUNDING_PIXEL, ROUNDING_PIXEL))
 
-    if (url.startsWith(user.baseUrl!!) &&
+    if (UriUtils.isOnServer(url, user.baseUrl!!) &&
         (url.contains("index.php/core/preview") || url.contains("/avatar/") || url.contains("remote.php/dav/"))
     ) {
         requestBuilder.addHeader(
@@ -310,11 +289,6 @@ fun ImageView.loadNoteToSelfAvatar() {
 
 fun ImageView.loadDefaultGroupCallAvatar(viewThemeUtils: ViewThemeUtils): io.reactivex.disposables.Disposable {
     val data: Any = viewThemeUtils.talk.themePlaceholderAvatar(this, R.drawable.ic_avatar_group_small) as Any
-    return loadUserAvatar(data)
-}
-
-fun ImageView.loadTeamAvatar(viewThemeUtils: ViewThemeUtils): io.reactivex.disposables.Disposable {
-    val data: Any = viewThemeUtils.talk.themePlaceholderAvatar(this, R.drawable.ic_avatar_team_small) as Any
     return loadUserAvatar(data)
 }
 

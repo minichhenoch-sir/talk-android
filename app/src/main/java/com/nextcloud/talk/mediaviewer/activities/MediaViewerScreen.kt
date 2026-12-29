@@ -6,6 +6,7 @@
  */
 package com.nextcloud.talk.mediaviewer.activities
 
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
 import android.util.Log
 import android.view.View
@@ -61,6 +62,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -89,11 +91,11 @@ import com.nextcloud.talk.utils.DateConstants
 import com.nextcloud.talk.utils.DateUtils
 import com.nextcloud.talk.utils.DrawableUtils
 import com.nextcloud.talk.utils.Mimetype
-import com.nextcloud.talk.utils.MimetypeUtils
+import com.nextcloud.talk.ui.LocalImageAuthHeader
+import com.nextcloud.talk.ui.withAuthHeader
 import java.io.File
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
-import pl.droidsonroids.gif.GifDrawable
-import pl.droidsonroids.gif.GifImageView
 
 private const val TOOLBAR_ALPHA = 0.6f
 private const val MAX_SCALE = 6.0f
@@ -112,6 +114,8 @@ fun MediaViewerScreen(
     viewModel: MediaViewerViewModel,
     onShare: (MediaViewerItem, String) -> Unit,
     onSave: (MediaViewerItem, String) -> Unit,
+    /** Null to show no menu item that opens the chat at the message of the shown item. */
+    onGoToMessage: ((MediaViewerItem) -> Unit)? = null,
     onControlsVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -126,20 +130,18 @@ fun MediaViewerScreen(
     }
     val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(uiState.pendingShift?.id) {
-        val shift = uiState.pendingShift
-        if (shift != null) {
-            if (shift.amount != 0) {
-                pagerState.scrollToPage((pagerState.currentPage + shift.amount).coerceIn(0, items.size - 1))
-            }
-            viewModel.consumePendingShift(shift.id)
-        }
-    }
-
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }.collect { page ->
-            viewModel.onPageSettled(page)
+        // The key comes from the same layout pass as settledPage. An index alone can point to another item for a
+        // moment, when older items were added to the list but not yet laid out by the pager.
+        snapshotFlow {
+            if (pagerState.isScrollInProgress) {
+                null
+            } else {
+                pagerState.layoutInfo.visiblePagesInfo.firstOrNull { it.index == pagerState.settledPage }?.key
+            }
         }
+            .filterIsInstance<Long>()
+            .collect { messageId -> viewModel.onPageSettled(messageId) }
     }
 
     val exoPlayer = rememberViewerExoPlayer()
@@ -196,7 +198,11 @@ fun MediaViewerScreen(
     val controllerExtraBottomInsetPx = if (hasThumbnailStrip) thumbnailStripHeightPx else 0
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+            key = { page -> items[page].messageId }
+        ) { page ->
             val item = items.getOrNull(page) ?: return@HorizontalPager
             MediaPage(
                 item = item,
@@ -229,6 +235,9 @@ fun MediaViewerScreen(
                 if (currentItem != null && currentLocalPath != null) {
                     add(stringResource(R.string.share) to { onShare(currentItem, currentLocalPath) })
                     add(stringResource(R.string.nc_save_message) to { onSave(currentItem, currentLocalPath) })
+                }
+                if (currentItem != null && onGoToMessage != null) {
+                    add(stringResource(R.string.pinned_go_to_message) to { onGoToMessage(currentItem) })
                 }
             }
             val sentDateTime = currentItem?.let {
@@ -306,7 +315,6 @@ private fun MediaPage(
     controllerExtraBottomInsetPx: Int
 ) {
     val isVideo = item.mimeType.startsWith(Mimetype.VIDEO_PREFIX)
-    val isGif = MimetypeUtils.isGif(item.mimeType)
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when {
@@ -320,7 +328,6 @@ private fun MediaPage(
             } else {
                 PreviewPlaceholder(item, onToggleControls = onToggleControls)
             }
-            isGif -> GifPage(localPath = localPath, onToggleControls = onToggleControls)
             else -> ImagePage(localPath = localPath, onToggleControls = onToggleControls)
         }
     }
@@ -330,7 +337,10 @@ private fun MediaPage(
 private fun PreviewPlaceholder(item: MediaViewerItem, onToggleControls: () -> Unit) {
     if (item.previewUrl != null) {
         AsyncImage(
-            model = item.previewUrl,
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(item.previewUrl)
+                .withAuthHeader(LocalImageAuthHeader.current)
+                .build(),
             contentDescription = item.fileName,
             modifier = Modifier.fillMaxSize().clickable(onClick = onToggleControls),
             contentScale = ContentScale.Fit
@@ -339,25 +349,13 @@ private fun PreviewPlaceholder(item: MediaViewerItem, onToggleControls: () -> Un
 }
 
 @Composable
-private fun GifPage(localPath: String, onToggleControls: () -> Unit) {
-    AndroidView(
-        factory = { ctx ->
-            GifImageView(ctx).apply {
-                setImageDrawable(GifDrawable(localPath))
-                setOnClickListener { onToggleControls() }
-            }
-        },
-        modifier = Modifier.fillMaxSize()
-    )
-}
-
-@Composable
 private fun ImagePage(localPath: String, onToggleControls: () -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var drawable by remember(localPath) { mutableStateOf<Drawable?>(null) }
 
     LaunchedEffect(localPath) {
-        val displayMetrics = context.resources.displayMetrics
+        val displayMetrics = resources.displayMetrics
         val request = ImageRequest.Builder(context)
             .data(File(localPath))
             .size(displayMetrics.widthPixels * 2, displayMetrics.heightPixels * 2)
@@ -379,7 +377,14 @@ private fun ImagePage(localPath: String, onToggleControls: () -> Unit) {
                 setOnOutsidePhotoTapListener { onToggleControls() }
             }
         },
-        update = { photoView -> drawable?.let { photoView.setImageDrawable(it) } },
+        update = { photoView ->
+            drawable?.let {
+                photoView.setImageDrawable(it)
+                // Animated images (GIF, animated WebP/HEIF) decoded by Coil are not started automatically
+                (it as? Animatable)?.start()
+            }
+        },
+        onRelease = { photoView -> (photoView.drawable as? Animatable)?.stop() },
         modifier = Modifier.fillMaxSize()
     )
 }
@@ -512,7 +517,10 @@ private fun ThumbnailTile(item: MediaViewerItem, isSelected: Boolean, onClick: (
     ) {
         if (item.previewUrl != null) {
             AsyncImage(
-                model = item.previewUrl,
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(item.previewUrl)
+                    .withAuthHeader(LocalImageAuthHeader.current)
+                    .build(),
                 contentDescription = item.fileName,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop

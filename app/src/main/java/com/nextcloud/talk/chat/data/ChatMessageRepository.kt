@@ -44,6 +44,9 @@ interface ChatMessageRepository : LifecycleAwareManager {
 
     val incomingMessageFlow: Flow<Unit>
 
+    /** Emits the newly received messages that belong to a thread, including thread replies and new threads. */
+    val incomingThreadMessageFlow: Flow<List<ChatMessageDto>>
+
     val isLoadingFlow: Flow<Boolean>
 
     // /**
@@ -117,6 +120,11 @@ interface ChatMessageRepository : LifecycleAwareManager {
      */
     fun getMessage(messageId: Long, bundle: Bundle): Flow<ChatMessage>
 
+    /**
+     * Emits the locally stored message and again on every change of it, e.g. of its reactions.
+     */
+    fun observeMessage(messageId: Long): Flow<ChatMessage>
+
     @Deprecated("getMessage(messageId: Long, bundle: Bundle)")
     suspend fun getParentMessageById(messageId: Long): Flow<ChatMessage>
 
@@ -124,7 +132,15 @@ interface ChatMessageRepository : LifecycleAwareManager {
 
     fun observeParentMessages(parentIds: List<Long>): Flow<List<ChatMessage>>
 
-    suspend fun getNumberOfThreadReplies(threadId: Long): Int
+    /**
+     * Writes reply counts, keyed by thread id, into the cached root messages of those threads.
+     */
+    suspend fun updateThreadReplies(threadReplies: Map<Long, Int>)
+
+    /**
+     * Emits the highest reply count stored on the cached messages of [threadId], or null while none is cached.
+     */
+    fun observeThreadReplies(internalConversationId: String, threadId: Long): Flow<Int?>
 
     @Suppress("LongParameterList")
     suspend fun sendChatMessage(
@@ -144,12 +160,25 @@ interface ChatMessageRepository : LifecycleAwareManager {
      */
     suspend fun markMessageForResend(referenceId: String): Flow<Result<ChatMessage?>>
 
+    /**
+     * Marks the PENDING text messages of this conversation created before [createdBefore] (epoch
+     * seconds) as FAILED, so the user can resend or delete them. Call only when no SendMessageWorker
+     * work is left for the conversation: such a message would otherwise stay PENDING forever.
+     * Returns the number of messages changed.
+     */
+    suspend fun failPendingMessagesWithoutSendWork(createdBefore: Long): Int
+
+    /** The stored message of this conversation with the id [messageId], or null if it is not stored. */
+    suspend fun getStoredMessage(messageId: Long): ChatMessage?
+
+    @Suppress("LongParameterList")
     suspend fun addTemporaryMessage(
         message: CharSequence,
         displayName: String,
         replyTo: Int,
         sendWithoutNotification: Boolean,
-        referenceId: String
+        referenceId: String,
+        replyToToken: String? = null
     ): Flow<Result<ChatMessage?>>
 
     @Suppress("LongParameterList")
@@ -168,6 +197,12 @@ interface ChatMessageRepository : LifecycleAwareManager {
      * the time this is called, so a late cancel can't hide an already-sent message.
      */
     suspend fun deleteTempMessageByReferenceId(referenceId: String): Boolean
+
+    /**
+     * Marks the upload placeholder for [referenceId] as failed, but only while it's still PENDING.
+     * Does nothing if there is no such placeholder (yet).
+     */
+    suspend fun markUploadPlaceholderFailed(referenceId: String)
 
     /**
      * Writes the new text into the local database before the server is asked, so the chat renders the
@@ -199,7 +234,12 @@ interface ChatMessageRepository : LifecycleAwareManager {
 
     suspend fun editTempChatMessage(message: ChatMessage, editedMessageText: String): Flow<Boolean>
 
-    suspend fun sendUnsentChatMessages(credentials: String, url: String)
+    /**
+     * Prepares the unsent temporary text messages of this conversation to be handed to
+     * SendMessageWorker again: FAILED messages are set back to PENDING. Does not itself send anything.
+     * Returns the reference ids of the PENDING messages, oldest first.
+     */
+    suspend fun markUnsentMessagesForResend(): List<String>
 
     suspend fun deleteTempMessage(chatMessage: ChatMessage)
 

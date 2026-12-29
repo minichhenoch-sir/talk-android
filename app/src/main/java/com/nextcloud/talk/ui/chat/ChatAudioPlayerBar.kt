@@ -34,17 +34,16 @@ import com.nextcloud.talk.R
 import com.nextcloud.talk.chat.audio.ChatAudioKey
 import com.nextcloud.talk.chat.audio.ChatAudioKind
 import com.nextcloud.talk.chat.audio.ChatAudioPlaybackState
-import com.nextcloud.talk.ui.PlaybackSpeed
 
 /**
- * Compact player shown above the chat while an audio message is loaded, also if it belongs to another
- * conversation. Tapping it shows the message.
+ * Compact player shown while an audio message is loaded, also if it belongs to another conversation. Tapping it
+ * opens the full player.
  */
 @Composable
 fun ChatAudioPlayerBar(
     state: ChatAudioPlaybackState,
-    voiceSpeed: PlaybackSpeed,
-    callbacks: ChatAudioPlayerBarCallbacks,
+    callbacks: ChatAudioPlayerCallbacks,
+    onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val messageState = state.messageState(state.currentKey, null)
@@ -58,9 +57,9 @@ fun ChatAudioPlayerBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(
-                        onClickLabel = stringResource(R.string.nc_audio_player_show_message),
+                        onClickLabel = stringResource(R.string.nc_audio_player_open),
                         role = Role.Button,
-                        onClick = callbacks.onClick
+                        onClick = onOpenPlayer
                     )
                     .padding(horizontal = 4.dp)
             ) {
@@ -78,7 +77,7 @@ fun ChatAudioPlayerBar(
                 )
                 if (state.kind == ChatAudioKind.VOICE_MESSAGE) {
                     TextButton(onClick = callbacks.onSpeedClick) {
-                        Text(text = voiceSpeed.label)
+                        Text(text = speedOf(state.speed).label)
                     }
                 }
                 IconButton(onClick = callbacks.onClose) {
@@ -117,11 +116,18 @@ private fun ChatAudioPlayerBarTitle(title: String, subtitle: String, modifier: M
     }
 }
 
-data class ChatAudioPlayerBarCallbacks(
+/** What the controls of [ChatAudioPlayerBar] and [ChatAudioPlayerSheet] do. */
+data class ChatAudioPlayerCallbacks(
     val onPlayPause: () -> Unit = {},
+    val onSeek: (Float) -> Unit = {},
+    val onPrevious: () -> Unit = {},
+    val onNext: () -> Unit = {},
     val onSpeedClick: () -> Unit = {},
-    val onClose: () -> Unit = {},
-    val onClick: () -> Unit = {}
+    val onShuffleClick: () -> Unit = {},
+    val onRepeatClick: () -> Unit = {},
+    val onQueueItemClick: (Int) -> Unit = {},
+    val onOpenMessage: () -> Unit = {},
+    val onClose: () -> Unit = {}
 )
 
 @Preview
@@ -135,9 +141,10 @@ private fun ChatAudioPlayerBarPreview() {
             subtitle = "Voice message",
             isPlaying = true,
             positionMs = 12_000L,
-            durationMs = 45_000L
+            durationMs = 45_000L,
+            speed = 1.5f
         ),
-        voiceSpeed = PlaybackSpeed.FASTER,
-        callbacks = ChatAudioPlayerBarCallbacks()
+        callbacks = ChatAudioPlayerCallbacks(),
+        onOpenPlayer = {}
     )
 }

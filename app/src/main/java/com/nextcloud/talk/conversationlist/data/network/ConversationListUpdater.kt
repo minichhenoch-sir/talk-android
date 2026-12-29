@@ -14,8 +14,12 @@ import com.nextcloud.talk.data.database.dao.ChatBlocksDao
 import com.nextcloud.talk.data.database.dao.ChatMessagesDao
 import com.nextcloud.talk.data.database.dao.ConversationsDao
 import com.nextcloud.talk.data.database.model.ConversationEntity
+import com.nextcloud.talk.data.user.model.User
+import com.nextcloud.talk.utils.Undo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -86,6 +90,47 @@ class ConversationListUpdater @Inject constructor(
     private val pendingTagIds = ConcurrentHashMap<String, List<String>>()
 
     /**
+     * When a server response was last written to a room's row (or deleted it), as [System.nanoTime].
+     *
+     * The app cannot see when the server computed a response, only when it sent the request. So
+     * the only order it can rely on is: a request sent after a response was written reflects at
+     * least that state. Two requests in flight at the same time can be answered in either order.
+     * Such an answer is still written, the later one wins, and the room is fetched again with
+     * [roomRefetcher]: that request is sent after both answers were written, so it puts the row
+     * right. In memory only, as the clock only orders events inside one process.
+     */
+    private val serverWrittenAt = ConcurrentHashMap<String, Long>()
+
+    private val serverWriteLocks = ConcurrentHashMap<Long, Mutex>()
+
+    /** Fetches a room again; set by the conversations repository, which can make the request. */
+    @Volatile
+    var roomRefetcher: ((User, String) -> Unit)? = null
+
+    /**
+     * Runs [block] holding the lock of [accountId] that orders server writes: a writer holds it from
+     * [overlapsServerWrite] through its write. Only database work belongs in it. Not reentrant.
+     */
+    suspend fun <T> withServerWriteLock(accountId: Long, block: suspend () -> T): T =
+        serverWriteLocks.getOrPut(accountId) { Mutex() }.withLock { block() }
+
+    /**
+     * Whether a server write to the room landed after the request sent at [requestedAtNanos], so
+     * the order of the two answers is unknown.
+     */
+    fun overlapsServerWrite(internalConversationId: String, requestedAtNanos: Long): Boolean =
+        serverWrittenAt[internalConversationId]?.let { requestedAtNanos - it < 0 } ?: false
+
+    /**
+     * Records a server write of the rows. Called holding [withServerWriteLock], before the write: a
+     * write cancelled after the record only causes a needless refetch, never a missed one.
+     */
+    fun recordServerWrite(internalConversationIds: Collection<String>) {
+        val now = System.nanoTime()
+        internalConversationIds.forEach { serverWrittenAt[it] = now }
+    }
+
+    /**
      * The locally written but not yet server-confirmed read marker of the conversation, or null.
      */
     fun pendingReadMarker(internalConversationId: String): Int? = pendingReadMarkers[internalConversationId]
@@ -112,6 +157,21 @@ class ConversationListUpdater @Inject constructor(
 
     fun clearPendingUnread(internalConversationId: String) {
         pendingUnreadFlags.remove(internalConversationId)
+    }
+
+    /**
+     * Marking read replaces a pending mark as unread of the same conversation, whose work is cancelled
+     * and never releases its guard. Federated conversations send no [lastReadMessage] to guard.
+     */
+    fun switchToPendingMarkAsRead(internalConversationId: String, lastReadMessage: Int?) {
+        clearPendingUnread(internalConversationId)
+        lastReadMessage?.let { markPendingReadMarker(internalConversationId, it) }
+    }
+
+    /** Marking unread replaces a pending read marker of the same conversation, for the same reason. */
+    fun switchToPendingMarkAsUnread(internalConversationId: String) {
+        pendingReadMarkers.remove(internalConversationId)
+        markPendingUnread(internalConversationId)
     }
 
     fun markPendingArchived(internalConversationId: String, archived: Boolean) {
@@ -144,7 +204,8 @@ class ConversationListUpdater @Inject constructor(
      * conversation list reflects it immediately — before (and independent of) the read marker
      * reaching the server. The unread count is recounted from the cached messages above the new
      * marker. The server stays the authority: the next room list sync re-asserts its state, with
-     * [pendingReadMarkers] bridging the window until the marker's delivery is confirmed.
+     * [pendingReadMarkers] bridging the window until the marker's delivery is confirmed. Like marking
+     * read from the list, it replaces a pending mark as unread.
      */
     suspend fun updateLocalReadState(target: ChatMessageSyncer.SyncTarget, lastReadMessage: Int) {
         val conversation =
@@ -154,9 +215,18 @@ class ConversationListUpdater @Inject constructor(
             messageId = lastReadMessage.toLong(),
             excludedActorId = target.user.userId!!
         )
-        pendingReadMarkers[target.internalConversationId] = lastReadMessage
+        switchToPendingMarkAsRead(target.internalConversationId, lastReadMessage)
         conversationsDao.updateReadState(conversation.internalId, lastReadMessage, unreadMessages)
         Log.d(TAG, "Local read state for room ${target.roomToken}: lastRead=$lastReadMessage, unread=$unreadMessages")
+    }
+
+    /**
+     * Stores the last message read by all participants, which the server reports in the response to a
+     * read marker, so that the read check marks of the user's own messages are up to date without a
+     * further request.
+     */
+    suspend fun updateLastCommonRead(internalConversationId: String, lastCommonRead: Int) {
+        conversationsDao.updateLastCommonRead(internalConversationId, lastCommonRead)
     }
 
     /**
@@ -166,7 +236,8 @@ class ConversationListUpdater @Inject constructor(
      *
      * The guard for this is [pendingUnreadFlags], not [pendingReadMarkers]: a read marker that moves
      * backwards can only be recognised as "not yet reflected by the server" through the unread count,
-     * since the server keeps reporting the higher marker until it has processed the new one.
+     * since the server keeps reporting the higher marker until it has processed the new one. A pending
+     * read marker is dropped, as it would keep the unread count from following the server.
      *
      * The unread count is derived from the cached messages, own messages included - the marker now sits
      * below them, so they are unread as well - and never falls below one, for the case where the cache
@@ -181,7 +252,7 @@ class ConversationListUpdater @Inject constructor(
         )
         val unreadMessages = maxOf(countedMessages, 1)
 
-        markPendingUnread(target.internalConversationId)
+        switchToPendingMarkAsUnread(target.internalConversationId)
         conversationsDao.updateReadState(conversation.internalId, lastReadMessage, unreadMessages)
         Log.d(TAG, "Local unread state for room ${target.roomToken}: lastRead=$lastReadMessage, unread=$unreadMessages")
     }
@@ -195,7 +266,7 @@ class ConversationListUpdater @Inject constructor(
         target: ChatMessageSyncer.SyncTarget,
         messageId: Long,
         pinned: Boolean
-    ): (suspend () -> Unit)? {
+    ): Undo? {
         val conversation = withContext(Dispatchers.IO) {
             conversationsDao.getConversationForUser(target.accountId, target.roomToken).first()
         } ?: return null
@@ -234,10 +305,7 @@ class ConversationListUpdater @Inject constructor(
      * instead of after the request and the room refresh that follows it. Returns the action that
      * brings it back, or null when the conversation isn't cached.
      */
-    suspend fun updateLocalHiddenPinnedMessage(
-        target: ChatMessageSyncer.SyncTarget,
-        messageId: Long
-    ): (suspend () -> Unit)? {
+    suspend fun updateLocalHiddenPinnedMessage(target: ChatMessageSyncer.SyncTarget, messageId: Long): Undo? {
         val conversation = withContext(Dispatchers.IO) {
             conversationsDao.getConversationForUser(target.accountId, target.roomToken).first()
         } ?: return null
@@ -419,9 +487,13 @@ class ConversationListUpdater @Inject constructor(
      * finishing room list sync can neither be overwritten with older data nor interleave with a
      * read-modify-write. Thread catch-ups don't describe the room itself and are skipped.
      *
+     * A response with a lower activity defeats that guard, e.g. a room refresh after the newest
+     * message was deleted. So when another server write of the room landed while the message was
+     * being fetched, the room is fetched again (see [serverWrittenAt]).
+     *
      * Unlike [preservePendingLocalState], this path doesn't merge against a server response, so a
      * pending read marker can't be guarded the same way — but the marker is still consulted as the
-     * unread count's baseline: a read marker registered here (e.g. from leaving the chat) may not
+     * unread count's baseline: a read marker registered here (e.g. from the open chat) may not
      * have committed its own [ConversationsDao.updateReadState] write to this row yet by the time a
      * concurrently running catch-up reads [ConversationEntity.lastReadMessage], which would
      * otherwise derive the count from a stale, not-yet-advanced marker and regress an
@@ -437,26 +509,46 @@ class ConversationListUpdater @Inject constructor(
         if (target.threadId != null || !outcome.persistedNewMessages || newestMessage == null) {
             return
         }
-        val conversation =
-            conversationsDao.getConversationForUser(target.accountId, target.roomToken).first() ?: return
+        val requestedAtNanos = outcome.newestMessageRequestedAtNanos
+        val overlapped = withServerWriteLock(target.accountId) {
+            val conversation = conversationsDao.getConversationForUser(target.accountId, target.roomToken).first()
+                ?: return@withServerWriteLock false
 
-        val lastReadMessage = maxOf(
-            conversation.lastReadMessage,
-            pendingReadMarker(target.internalConversationId) ?: 0
-        )
-        val unreadMessages = deriveUnreadMessagesCount(target, lastReadMessage)
-        val updatedRows = conversationsDao.updateConversationFromCatchUp(
-            internalId = conversation.internalId,
-            lastMessageJson = LoganSquare.serialize(newestMessage),
-            lastActivity = newestMessage.timestamp,
-            unreadMessages = unreadMessages
-        )
-        Log.d(
-            TAG,
-            "Conversation list update for room ${target.roomToken} from catch-up " +
-                "(lastActivity=${newestMessage.timestamp}, unread=$unreadMessages): " +
-                if (updatedRows > 0) "applied" else "skipped, stored state is newer"
-        )
+            val lastReadMessage = maxOf(
+                conversation.lastReadMessage,
+                pendingReadMarker(target.internalConversationId) ?: 0
+            )
+            val unreadMessages = deriveUnreadMessagesCount(target, lastReadMessage)
+            val overlapsOtherWrite = requestedAtNanos == null ||
+                overlapsServerWrite(conversation.internalId, requestedAtNanos)
+            val previousWrite = serverWrittenAt[conversation.internalId]
+            recordServerWrite(listOf(conversation.internalId))
+            val updatedRows = conversationsDao.updateConversationFromCatchUp(
+                internalId = conversation.internalId,
+                lastMessageJson = LoganSquare.serialize(newestMessage),
+                lastActivity = newestMessage.timestamp,
+                unreadMessages = unreadMessages
+            )
+            if (updatedRows == 0) {
+                // nothing was written, so no other answer has to be ordered against this one
+                if (previousWrite == null) {
+                    serverWrittenAt.remove(conversation.internalId)
+                } else {
+                    serverWrittenAt[conversation.internalId] = previousWrite
+                }
+            }
+            Log.d(
+                TAG,
+                "Conversation list update for room ${target.roomToken} from catch-up " +
+                    "(lastActivity=${newestMessage.timestamp}, unread=$unreadMessages): " +
+                    if (updatedRows > 0) "applied" else "skipped, stored state is newer"
+            )
+            updatedRows > 0 && overlapsOtherWrite
+        }
+        if (overlapped) {
+            Log.d(TAG, "Catch-up of room ${target.roomToken} overlapped another server write, fetching it again")
+            roomRefetcher?.invoke(target.user, target.roomToken)
+        }
     }
 
     /**

@@ -9,7 +9,6 @@
 
 package com.nextcloud.talk.conversationcreation
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -47,8 +46,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -78,12 +78,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import autodagger.AutoInjector
 import coil.compose.AsyncImage
@@ -94,13 +93,16 @@ import com.nextcloud.talk.components.AvatarEditPanel
 import com.nextcloud.talk.components.AvatarEditPanelCallbacks
 import com.nextcloud.talk.components.AvatarEditPanelState
 import com.nextcloud.talk.components.ColoredStatusBar
+import com.nextcloud.talk.contacts.CompanionClass.Companion.KEY_SELECTED_PARTICIPANTS
 import com.nextcloud.talk.contacts.ContactsActivity
-import com.nextcloud.talk.contacts.loadImage
+import com.nextcloud.talk.contacts.components.ContactAvatar
+import com.nextcloud.talk.contacts.key
 import com.nextcloud.talk.conversationcreation.ui.ConversationPresets
 import com.nextcloud.talk.conversationcreation.ui.CreationResultEffect
 import com.nextcloud.talk.conversationcreation.ui.ShareCreatedConversation
 import com.nextcloud.talk.conversationcreation.ui.openConversation
 import com.nextcloud.talk.conversationcreation.viewmodel.ConversationCreationViewModel
+import com.nextcloud.talk.dagger.modules.assistedViewModels
 import com.nextcloud.talk.extensions.getParcelableArrayListExtraProvider
 import com.nextcloud.talk.data.user.model.User
 import com.nextcloud.talk.models.json.autocomplete.AutocompleteUserDto
@@ -117,39 +119,27 @@ import javax.inject.Inject
 @AutoInjector(NextcloudTalkApplication::class)
 class ConversationCreationActivity : BaseActivity() {
     @Inject
-    lateinit var viewModelFactory: ViewModelProvider.Factory
+    lateinit var viewModelFactory: ConversationCreationViewModel.Factory
+
+    private lateinit var user: User
+
+    private val conversationCreationViewModel by assistedViewModels { viewModelFactory.build(user) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         NextcloudTalkApplication.sharedApplication!!.componentApplication.inject(this)
-        val conversationCreationViewModel = ViewModelProvider(
-            this,
-            viewModelFactory
-        )[ConversationCreationViewModel::class.java]
+        user = setUpBoundUserOrFinish() ?: return
         setContent {
             val colorScheme = viewThemeUtils.getColorScheme(this)
             val context = LocalContext.current
-            val currentUser by conversationCreationViewModel.currentUser.collectAsState()
             MaterialTheme(
                 colorScheme = colorScheme
             ) {
-                val user = currentUser
-                if (user == null) {
-                    LoadingScreen()
-                } else {
-                    val pickImage = remember(user) { PickImage(this@ConversationCreationActivity, user) }
-                    ConversationCreationScreen(conversationCreationViewModel, context, pickImage)
-                }
+                val pickImage = remember(user) { PickImage(this@ConversationCreationActivity, user) }
+                ConversationCreationScreen(conversationCreationViewModel, context, pickImage)
             }
         }
-    }
-}
-
-@Composable
-private fun LoadingScreen() {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator()
     }
 }
 
@@ -197,7 +187,7 @@ fun ConversationCreationScreen(
             if (result.resultCode == Activity.RESULT_OK) {
                 val data = result.data
                 val selectedParticipants =
-                    data?.getParcelableArrayListExtraProvider<AutocompleteUserDto>("selectedParticipants")
+                    data?.getParcelableArrayListExtraProvider<AutocompleteUserDto>(KEY_SELECTED_PARTICIPANTS)
                         ?: emptyList()
                 val participants = selectedParticipants.toMutableList()
                 conversationCreationViewModel.updateSelectedParticipants(participants)
@@ -228,7 +218,7 @@ fun ConversationCreationScreen(
         content = { paddingValues ->
             Column(
                 modifier = Modifier
-                    .background(colorResource(id = R.color.bg_default))
+                    .background(MaterialTheme.colorScheme.surface)
                     .padding(0.dp, paddingValues.calculateTopPadding(), 0.dp, paddingValues.calculateBottomPadding())
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
@@ -383,107 +373,83 @@ fun ConversationNameAndDescription(conversationCreationViewModel: ConversationCr
     )
 }
 
-@Suppress("LongMethod")
-@SuppressLint("SuspiciousIndentation")
 @Composable
 fun AddParticipants(
     launcher: ManagedActivityResultLauncher<Intent, ActivityResult>,
     context: Context,
     conversationCreationViewModel: ConversationCreationViewModel
 ) {
-    val participants = conversationCreationViewModel.selectedParticipants.collectAsState().value
+    val participants by conversationCreationViewModel.selectedParticipants.collectAsState()
+    val isDarkMode = DisplayUtils.isDarkModeOn(context)
+    val avatarUrl: (String) -> String = { id ->
+        avatarUri(conversationCreationViewModel.currentUser, id, isDarkMode)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .padding(start = 16.dp, end = 16.dp, top = 16.dp)
+            .padding(top = 16.dp)
     ) {
-        Row {
-            Text(
-                text = stringResource(id = R.string.nc_participants),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 0.dp, bottom = 16.dp)
+        Text(
+            text = stringResource(id = R.string.nc_participants),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
+        ListItem(
+            modifier = Modifier.clickable {
+                launcher.launch(participantPickerIntent(context, conversationCreationViewModel, participants))
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            leadingContent = {
+                Box(modifier = Modifier.size(participantAvatarSize), contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_account_plus),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            headlineContent = { Text(text = stringResource(id = R.string.nc_add_participants)) }
+        )
+        participants.forEach { participant ->
+            val label = participant.label.orEmpty()
+            ListItem(
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                leadingContent = { ContactAvatar(participant, avatarUrl, participantAvatarSize) },
+                headlineContent = { Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                trailingContent = {
+                    IconButton(
+                        onClick = {
+                            conversationCreationViewModel.updateSelectedParticipants(
+                                participants.filterNot { it.key() == participant.key() }
+                            )
+                        }
+                    ) {
+                        Icon(
+                            imageVector = ImageVector.vectorResource(R.drawable.ic_close_search),
+                            contentDescription = stringResource(R.string.nc_remove_participant_named, label)
+                        )
+                    }
+                }
             )
-            Spacer(modifier = Modifier.weight(1f))
-            if (participants.isNotEmpty()) {
-                Text(
-                    text = stringResource(id = R.string.nc_edit),
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .padding(start = 16.dp, bottom = 16.dp)
-                        .clickable {
-                            val intent = Intent(context, ContactsActivity::class.java)
-                            intent.putParcelableArrayListExtra(
-                                "selectedParticipants",
-                                participants as ArrayList<AutocompleteUserDto>
-                            )
-                            intent.putExtra(BundleKeys.KEY_ADD_PARTICIPANTS, true)
-                            intent.putExtra("isAddParticipantsEdit", true)
-                            intent.putExtra(
-                                BundleKeys.KEY_ONLY_LOCAL_PARTICIPANTS,
-                                conversationCreationViewModel.isLockedDown
-                            )
-                            launcher.launch(intent)
-                        },
-                    textAlign = TextAlign.Right
-                )
-            }
-        }
-        participants.toSet().forEach { participant ->
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val avatarUser = conversationCreationViewModel.currentUser.value
-                val imageUri = if (avatarUser == null) {
-                    null
-                } else {
-                    participant.id?.let { avatarUri(avatarUser, it, DisplayUtils.isDarkModeOn(context)) }
-                }
-                val errorPlaceholderImage: Int = R.drawable.account_circle_96dp
-                val loadedImage = loadImage(imageUri, context, errorPlaceholderImage)
-                AsyncImage(
-                    model = loadedImage,
-                    contentDescription = stringResource(id = R.string.user_avatar),
-                    modifier = Modifier.size(width = 32.dp, height = 32.dp)
-                )
-                participant.label?.let {
-                    Text(
-                        text = it,
-                        modifier = Modifier.padding(all = 16.dp),
-                        fontSize = 15.sp
-                    )
-                }
-            }
-            HorizontalDivider(thickness = 0.1.dp, color = Color.Black)
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable {
-                    val intent = Intent(context, ContactsActivity::class.java)
-                    intent.putExtra(BundleKeys.KEY_ADD_PARTICIPANTS, true)
-                    intent.putExtra(
-                        BundleKeys.KEY_ONLY_LOCAL_PARTICIPANTS,
-                        conversationCreationViewModel.isLockedDown
-                    )
-                    launcher.launch(intent)
-                },
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (participants.isEmpty()) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_account_plus),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp)
-                )
-                Text(
-                    text = stringResource(id = R.string.nc_add_participants),
-                    modifier = Modifier.padding(start = 16.dp)
-                )
-            }
         }
     }
 }
+
+private val participantAvatarSize = 40.dp
+
+private fun participantPickerIntent(
+    context: Context,
+    conversationCreationViewModel: ConversationCreationViewModel,
+    participants: List<AutocompleteUserDto>
+): Intent =
+    Intent(context, ContactsActivity::class.java).apply {
+        putExtra(BundleKeys.KEY_INTERNAL_USER_ID, conversationCreationViewModel.currentUser.id)
+        putParcelableArrayListExtra(KEY_SELECTED_PARTICIPANTS, ArrayList(participants))
+        putExtra(BundleKeys.KEY_ADD_PARTICIPANTS, true)
+        putExtra(BundleKeys.KEY_ONLY_LOCAL_PARTICIPANTS, conversationCreationViewModel.isLockedDown)
+    }
 
 @Suppress("LongMethod")
 @Composable
@@ -544,13 +510,14 @@ fun RoomCreationOptions(conversationCreationViewModel: ConversationCreationViewM
     }
 
     if (isGuestsAllowed && isPasswordSet) {
+        val appName = stringResource(R.string.nc_app_product_name)
         ConversationOption(
             icon = R.drawable.ic_content_copy,
             text = R.string.nc_copy_password,
             onClick = {
                 copyPasswordToClipboard(
                     context = context,
-                    label = context.resources.getString(R.string.nc_app_product_name),
+                    label = appName,
                     password = conversationCreationViewModel.password.value
                 )
             }
@@ -781,6 +748,7 @@ fun CreateConversation(conversationCreationViewModel: ConversationCreationViewMo
     val isCreatingRoom by conversationCreationViewModel.isCreatingRoom.collectAsState()
     val creationState by conversationCreationViewModel.creationState.collectAsState()
     val password by conversationCreationViewModel.password.collectAsState()
+    val roomName by conversationCreationViewModel.roomName.collectAsState()
     var createdPublicConversation by rememberSaveable { mutableStateOf<String?>(null) }
     var createdWithPassword by rememberSaveable { mutableStateOf(false) }
     val isPasswordMissing = conversationCreationViewModel.isPasswordEnforced &&
@@ -797,7 +765,7 @@ fun CreateConversation(conversationCreationViewModel: ConversationCreationViewMo
         onHandled = { conversationCreationViewModel.clearCreationState() }
     )
 
-    val currentUser by conversationCreationViewModel.currentUser.collectAsState()
+    val currentUser = conversationCreationViewModel.currentUser
     ShareCreatedConversation(
         roomToken = createdPublicConversation,
         password = password.takeIf { createdWithPassword },
@@ -806,7 +774,7 @@ fun CreateConversation(conversationCreationViewModel: ConversationCreationViewMo
         onDismiss = { roomToken ->
             createdPublicConversation = null
             conversationCreationViewModel.clearCreationState()
-            openConversation(context, roomToken)
+            currentUser.id?.let { openConversation(context, it, roomToken) }
         }
     )
 
@@ -818,6 +786,7 @@ fun CreateConversation(conversationCreationViewModel: ConversationCreationViewMo
     ) {
         Button(
             enabled = !isCreatingRoom &&
+                roomName.isNotBlank() &&
                 !conversationCreationViewModel.isLoadingPresets &&
                 !isPasswordMissing,
             onClick = {

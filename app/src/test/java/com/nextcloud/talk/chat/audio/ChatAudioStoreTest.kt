@@ -8,8 +8,10 @@
 package com.nextcloud.talk.chat.audio
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -88,6 +90,47 @@ class ChatAudioStoreTest {
         store.load(key)
 
         assertEquals(ChatAudioMetadata(durationMs = longDuration), store.metadataFor(key))
+        assertEquals(ChatAudioMetadata(durationMs = longDuration), newStore().apply { load(key) }.metadataFor(key))
+    }
+
+    @Test
+    fun `waiting for a load returns the persisted metadata`() {
+        newStore().rememberPosition(key, 60_000L, longDuration)
+
+        val restored = runBlocking { newStore().loadNow(key) }
+
+        assertEquals(ChatAudioMetadata(longDuration, 60_000L), restored)
+    }
+
+    @Test
+    fun `forgetting an account deletes its metadata in memory and on disk`() {
+        val otherAccountKey = ChatAudioKey(12L, "room", 42)
+        val store = newStore().apply {
+            rememberDuration(key, longDuration)
+            rememberDuration(otherAccountKey, longDuration)
+        }
+
+        store.forgetAccount(key.internalUserId)
+
+        assertNull(store.metadataFor(key))
+        assertEquals(ChatAudioMetadata(durationMs = longDuration), store.metadataFor(otherAccountKey))
+        assertNull(newStore().apply { load(key) }.metadataFor(key))
+        assertEquals(
+            ChatAudioMetadata(durationMs = longDuration),
+            newStore().apply { load(otherAccountKey) }.metadataFor(otherAccountKey)
+        )
+    }
+
+    @Test
+    fun `nothing is remembered about a forgotten account`() {
+        val store = newStore()
+        store.forgetAccount(key.internalUserId)
+
+        store.rememberDuration(key, longDuration)
+        store.rememberPosition(key, 60_000L, longDuration)
+
+        assertNull(store.metadataFor(key))
+        assertTrue(folder.root.listFiles().orEmpty().isEmpty())
     }
 
     @Test

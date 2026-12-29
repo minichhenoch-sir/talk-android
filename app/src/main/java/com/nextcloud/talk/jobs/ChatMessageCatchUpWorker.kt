@@ -7,7 +7,6 @@
 package com.nextcloud.talk.jobs
 
 import android.content.Context
-import android.os.PowerManager
 import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -40,8 +39,9 @@ import javax.inject.Inject
  * transient failures are retried with backoff instead of being lost with the notification worker.
  *
  * Push bursts for the same room enqueue one worker each, but the per-room coalescing of the
- * [ChatMessageSyncer] singleton collapses overlapping catch-ups into few actual fetches. Skipped
- * in battery saver mode; the chat-keep-notifications capability gate is handled inside
+ * [ChatMessageSyncer] singleton collapses overlapping catch-ups into few actual fetches. Runs in
+ * battery saver mode as well, as it is one request for the room the notification opens; the
+ * chat-keep-notifications and preload capability gates are handled inside
  * [ChatMessageSyncer.catchUpRoom]. Reachability is covered by the request's
  * [NetworkType.CONNECTED] constraint rather than by a pre-check.
  */
@@ -60,23 +60,20 @@ class ChatMessageCatchUpWorker(context: Context, workerParams: WorkerParameters)
 
     override suspend fun doWork(): Result {
         sharedApplication!!.componentApplication.inject(this)
+        return catchUp()
+    }
 
+    /** Catches up the room given in the input data, with the injected dependencies already set. */
+    internal suspend fun catchUp(): Result {
         val userId = inputData.getLong(KEY_INTERNAL_USER_ID, -1)
         val roomToken = inputData.getString(KEY_ROOM_TOKEN)
         val threadId = inputData.getLong(KEY_THREAD_ID, NO_THREAD).takeIf { it != NO_THREAD }
 
-        return when {
-            userId < 0 || roomToken.isNullOrEmpty() -> {
-                Log.e(TAG, "Missing user id or room token, dropping message catch-up")
-                Result.failure()
-            }
-
-            isPowerSaveMode() -> {
-                Log.d(TAG, "Battery saver is active, skipping message catch-up for room $roomToken")
-                Result.success()
-            }
-
-            else -> catchUpRoom(userId, roomToken, threadId)
+        return if (userId < 0 || roomToken.isNullOrEmpty()) {
+            Log.e(TAG, "Missing user id or room token, dropping message catch-up")
+            Result.failure()
+        } else {
+            catchUpRoom(userId, roomToken, threadId)
         }
     }
 
@@ -126,11 +123,6 @@ class ChatMessageCatchUpWorker(context: Context, workerParams: WorkerParameters)
     }
 
     private fun retryOrFail(): Result = if (runAttemptCount < MAX_RUN_ATTEMPTS - 1) Result.retry() else Result.failure()
-
-    private fun isPowerSaveMode(): Boolean {
-        val powerManager = applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
-        return powerManager.isPowerSaveMode
-    }
 
     companion object {
         private val TAG: String = ChatMessageCatchUpWorker::class.java.simpleName

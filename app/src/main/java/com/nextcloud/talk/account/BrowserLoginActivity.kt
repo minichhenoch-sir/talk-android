@@ -10,12 +10,20 @@
 package com.nextcloud.talk.account
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.viewModels
+import androidx.browser.auth.AuthTabColorSchemeParams
+import androidx.browser.auth.AuthTabIntent
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import autodagger.AutoInjector
@@ -24,10 +32,10 @@ import com.nextcloud.talk.R
 import com.nextcloud.talk.account.data.LoginRepository
 import com.nextcloud.talk.account.viewmodels.BrowserLoginActivityViewModel
 import com.nextcloud.talk.activities.BaseActivity
-import com.nextcloud.talk.activities.MainActivity
 import com.nextcloud.talk.application.NextcloudTalkApplication
 import com.nextcloud.talk.application.NextcloudTalkApplication.Companion.sharedApplication
 import com.nextcloud.talk.databinding.ActivityWebViewLoginBinding
+import com.nextcloud.talk.utils.AppTasks
 import com.nextcloud.talk.utils.bundle.BundleKeys
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_BASE_URL
 import kotlinx.coroutines.launch
@@ -36,17 +44,24 @@ import javax.inject.Inject
 @AutoInjector(NextcloudTalkApplication::class)
 class BrowserLoginActivity : BaseActivity() {
 
+    override val showsStatusBanner: Boolean
+        get() = false
+
     private lateinit var binding: ActivityWebViewLoginBinding
 
     @Inject
-    lateinit var viewModel: BrowserLoginActivityViewModel
+    lateinit var viewModelFactory: ViewModelProvider.Factory
+
+    private val viewModel: BrowserLoginActivityViewModel by viewModels { viewModelFactory }
+
+    private val authTabLauncher = AuthTabIntent.registerActivityResultLauncher(this) { result ->
+        logger.d(TAG, "Auth Tab closed with result code ${result.resultCode}")
+    }
 
     private var reauthorizeAccount = false
     private val onBackPressedCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
-            val intent = Intent(context, MainActivity::class.java)
-            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            startActivity(intent)
+            startActivity(AppTasks.createRestartIntent(context))
         }
     }
 
@@ -69,6 +84,13 @@ class BrowserLoginActivity : BaseActivity() {
         sharedApplication!!.componentApplication.inject(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // The user may come back from the browser after granting access, and the network may have been blocked
+        // while the app was in the background.
+        viewModel.pollNow()
+    }
+
     private fun observe() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -79,12 +101,10 @@ class BrowserLoginActivity : BaseActivity() {
                             Snackbar.make(binding.root, R.string.nc_common_error_sorry, Snackbar.LENGTH_SHORT).show()
                         }
                         is BrowserLoginActivityViewModel.InitialLoginViewState.InitialLoginRequestSuccess -> {
-                            if (viewModel.waitingForBrowserState.value) {
-                                viewModel.setWaitingForBrowser(false)
-                                viewModel.handleWebBrowserLogin()
-                            } else {
-                                viewModel.setWaitingForBrowser(true)
-                                launchDefaultWebBrowser(state.loginUrl)
+                            // The state is collected again each time the activity is started. If no browser could
+                            // open the page, it's tried again then.
+                            if (!viewModel.isLoginPageOpened && openLoginPage(state.loginUrl)) {
+                                viewModel.onLoginPageOpened()
                             }
                         }
                         BrowserLoginActivityViewModel.InitialLoginViewState.None -> {}
@@ -108,8 +128,27 @@ class BrowserLoginActivity : BaseActivity() {
                             logger.e(TAG, "Post login step failed")
                             Snackbar.make(binding.root, R.string.nc_common_error_sorry, Snackbar.LENGTH_SHORT).show()
                         }
+                        BrowserLoginActivityViewModel.PostLoginViewState.PostLoginTooManyLoginAttempts -> {
+                            logger.e(TAG, "Login refused because of too many failed logins")
+                            Snackbar.make(binding.root, R.string.nc_login_too_many_attempts, Snackbar.LENGTH_LONG)
+                                .show()
+                        }
+                        BrowserLoginActivityViewModel.PostLoginViewState.PostLoginRemovalPending -> {
+                            logger.e(TAG, "Account removal did not finish in time")
+                            // This login can't be retried here. Back on the previous screen, it can be started again,
+                            // so the message must outlive this activity.
+                            Toast.makeText(context, R.string.nc_account_removal_pending, Toast.LENGTH_LONG).show()
+                            finish()
+                        }
                         BrowserLoginActivityViewModel.PostLoginViewState.PostLoginRestartApp -> {
                             restartApp()
+                        }
+                        BrowserLoginActivityViewModel.PostLoginViewState.PostLoginDifferentAccount -> {
+                            // This login can't be used anymore. Back on the previous screen, the reauthorization can
+                            // be started again, so the message must outlive this activity.
+                            Toast.makeText(context, R.string.nc_reauthorize_different_account, Toast.LENGTH_LONG)
+                                .show()
+                            finish()
                         }
                     }
                 }
@@ -124,17 +163,19 @@ class BrowserLoginActivity : BaseActivity() {
         if (extras.containsKey(BundleKeys.KEY_REAUTHORIZE_ACCOUNT)) {
             reauthorizeAccount = extras.getBoolean(BundleKeys.KEY_REAUTHORIZE_ACCOUNT)
         }
+        // The account to reauthorize, so a login with another account doesn't change it.
+        val accountToReauthorize = extras.getLong(BundleKeys.KEY_INTERNAL_USER_ID, 0L).takeIf { it != 0L }
 
         if (extras.containsKey(BundleKeys.KEY_FROM_QR)) {
             val uri = extras.getString(BundleKeys.KEY_FROM_QR)!!
 
             if (uri.startsWith(LoginRepository.ONE_TIME_PREFIX)) {
-                viewModel.loginWithOTPQR(uri, reauthorizeAccount)
+                viewModel.loginWithOTPQR(uri, reauthorizeAccount, accountToReauthorize)
             } else {
-                viewModel.loginWithQR(uri, reauthorizeAccount)
+                viewModel.loginWithQR(uri, reauthorizeAccount, accountToReauthorize)
             }
         } else if (baseUrl != null) {
-            viewModel.startWebBrowserLogin(baseUrl, reauthorizeAccount)
+            viewModel.startWebBrowserLogin(baseUrl, reauthorizeAccount, accountToReauthorize)
         }
     }
 
@@ -148,11 +189,44 @@ class BrowserLoginActivity : BaseActivity() {
         }
     }
 
-    private fun launchDefaultWebBrowser(url: String) {
-        val intent = Intent(Intent.ACTION_VIEW, url.toUri())
-        intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-        startActivity(intent)
+    private fun openLoginPage(url: String): Boolean {
+        val uri = url.toUri()
+        val isOpened = launchAuthTab(uri) || launchDefaultWebBrowser(uri)
+        if (!isOpened) {
+            logger.e(TAG, "No browser available to open the login page")
+            Snackbar.make(binding.root, R.string.nc_common_error_sorry, Snackbar.LENGTH_LONG).show()
+        }
+        return isOpened
     }
+
+    /**
+     * Opens the login page in an Auth Tab, which the browser shows as a Custom Tab if it doesn't support Auth Tabs.
+     */
+    private fun launchAuthTab(uri: Uri): Boolean =
+        try {
+            val colorSchemeParams = AuthTabColorSchemeParams.Builder()
+                .setToolbarColor(ContextCompat.getColor(this, R.color.colorPrimary))
+                .build()
+            AuthTabIntent.Builder()
+                .setDefaultColorSchemeParams(colorSchemeParams)
+                .build()
+                .launch(authTabLauncher, uri, LOGIN_REDIRECT_SCHEME)
+            true
+        } catch (e: ActivityNotFoundException) {
+            logger.e(TAG, "Auth Tab launch failed", e)
+            false
+        }
+
+    private fun launchDefaultWebBrowser(uri: Uri): Boolean =
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, uri)
+            intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            startActivity(intent)
+            true
+        } catch (e: ActivityNotFoundException) {
+            logger.e(TAG, "Browser launch failed", e)
+            false
+        }
 
     private fun startAccountVerification(bundle: Bundle) {
         val intent = Intent(context, AccountVerificationActivity::class.java)
@@ -161,9 +235,7 @@ class BrowserLoginActivity : BaseActivity() {
     }
 
     private fun restartApp() {
-        val intent = Intent(context, MainActivity::class.java)
-        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        startActivity(intent)
+        startActivity(AppTasks.createRestartIntent(context))
     }
 
     public override fun onDestroy() {
@@ -175,5 +247,9 @@ class BrowserLoginActivity : BaseActivity() {
 
     companion object {
         private val TAG = BrowserLoginActivity::class.java.simpleName
+
+        // An Auth Tab must be given a redirect scheme, and closes itself when the page redirects to it. Login flow v2
+        // never redirects, so the user closes the tab, and the credentials are polled for instead.
+        private const val LOGIN_REDIRECT_SCHEME = "nc"
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -27,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nextcloud.talk.R
@@ -37,6 +39,7 @@ import com.nextcloud.talk.chat.audio.ChatAudioPlaybackState
 import com.nextcloud.talk.chat.ui.model.ChatMessageUi
 import com.nextcloud.talk.ui.PlaybackSpeed
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.abs
 
 private const val MILLIS_PER_SECOND = 1000L
 private const val UNKNOWN_TIME = "--:--"
@@ -101,6 +104,9 @@ fun chatAudioVoiceSpeed(): PlaybackSpeed {
     return speed
 }
 
+/** The speed step that is closest to the playback speed [value]. */
+fun speedOf(value: Float): PlaybackSpeed = PlaybackSpeed.entries.minBy { abs(it.value - value) }
+
 /** Formats a playback time like the chat does, or a placeholder if the time is not known yet. */
 fun formatAudioTime(timeMs: Long?): String =
     timeMs?.let { DateUtils.formatElapsedTime(it / MILLIS_PER_SECOND) } ?: UNKNOWN_TIME
@@ -114,7 +120,8 @@ fun ChatAudioPlayPauseButton(
     state: ChatAudioMessageState,
     contentDescription: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current
 ) {
     Box(contentAlignment = Alignment.Center, modifier = modifier.size(48.dp)) {
         if (state.isBuffering) {
@@ -125,18 +132,21 @@ fun ChatAudioPlayPauseButton(
                 state.error != null -> Icon(
                     imageVector = Icons.Filled.Refresh,
                     contentDescription = stringResource(R.string.nc_audio_retry),
+                    tint = tint,
                     modifier = Modifier.size(32.dp)
                 )
 
                 state.isPlaying -> Icon(
                     imageVector = Icons.Filled.Pause,
                     contentDescription = contentDescription,
+                    tint = tint,
                     modifier = Modifier.size(40.dp)
                 )
 
                 else -> Icon(
                     imageVector = Icons.Filled.PlayArrow,
                     contentDescription = contentDescription,
+                    tint = tint,
                     modifier = Modifier.size(40.dp)
                 )
             }

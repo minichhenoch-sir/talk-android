@@ -7,6 +7,7 @@
 
 package com.nextcloud.talk.chat.audio
 
+import android.app.Application
 import androidx.media3.common.PlaybackException
 import com.nextcloud.talk.chat.ui.model.ChatMessageUi
 import com.nextcloud.talk.chat.ui.model.MessageStatusIcon
@@ -23,7 +24,7 @@ import org.robolectric.annotation.Config
 import java.time.LocalDate
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(application = Application::class, sdk = [33])
 class ChatAudioTrackTest {
 
     private val user = User(
@@ -51,7 +52,6 @@ class ChatAudioTrackTest {
         threadReplies = 0,
         incoming = true,
         isDeleted = false,
-        avatarUrl = null,
         statusIcon = MessageStatusIcon.SENT,
         timestamp = 0L,
         date = LocalDate.of(2026, 1, 1),
@@ -111,6 +111,15 @@ class ChatAudioTrackTest {
         assertEquals(track.uri, mediaItem.localConfiguration?.uri.toString())
         assertEquals(track.cacheKey, mediaItem.localConfiguration?.customCacheKey)
         assertEquals(ChatAudioKind.AUDIO_FILE, mediaItem.chatAudioKind())
+    }
+
+    @Test
+    fun `media item keeps the thread the message was played in`() {
+        val inThread = message(MessageTypeContent.Voice).toChatAudioTrack(user, "Voice message", threadId = 5L)
+        val inConversation = message(MessageTypeContent.Voice).toChatAudioTrack(user, "Voice message")
+
+        assertEquals(5L, inThread?.toMediaItem()?.chatAudioThreadId())
+        assertNull(inConversation?.toMediaItem()?.chatAudioThreadId())
     }
 
     @Test

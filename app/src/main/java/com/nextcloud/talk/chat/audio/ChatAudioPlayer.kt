@@ -21,17 +21,21 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.nextcloud.talk.chat.data.io.VoiceMessageMediaService
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 
 /**
  * Connects a screen to [VoiceMessageMediaService] while the screen is started, exposes the playback as [state]
- * and starts, pauses, seeks and stops audio messages. Playback continues in the service when the screen is gone.
+ * and controls it. Playback continues in the service when the screen is gone. [scope] is the scope of the screen.
  */
-class ChatAudioPlayer(context: Context, private val store: ChatAudioStore) : DefaultLifecycleObserver {
+@Suppress("TooManyFunctions")
+class ChatAudioPlayer(context: Context, private val store: ChatAudioStore, private val scope: CoroutineScope) :
+    DefaultLifecycleObserver {
 
     private val context = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
@@ -62,15 +66,18 @@ class ChatAudioPlayer(context: Context, private val store: ChatAudioStore) : Def
     }
 
     /**
-     * Pauses or resumes [track] if it is loaded; otherwise starts playing [queue], which begins with [track],
-     * from the position the message was left at.
+     * Pauses or resumes the item at [startIndex] of [queue] if it is loaded; otherwise starts playing [queue] from
+     * that item, at the position the message was left at.
      */
-    fun playOrPause(track: ChatAudioTrack, queue: List<ChatAudioTrack>, speed: Float) {
+    fun playOrPause(queue: List<ChatAudioTrack>, startIndex: Int, speed: Float) {
+        val track = queue.getOrNull(startIndex) ?: return
         runWithController { controller ->
             if (controller.chatAudioKey() == track.key) {
                 controller.pauseOrResume()
             } else {
-                startQueue(controller, queue.ifEmpty { listOf(track) }, speed)
+                withResumePosition(controller, track.key) { startPositionMs ->
+                    controller.startQueue(store, queue, startIndex, startPositionMs, speed)
+                }
             }
         }
     }
@@ -94,9 +101,48 @@ class ChatAudioPlayer(context: Context, private val store: ChatAudioStore) : Def
         updateState()
     }
 
-    /** Applies [speed] if a message of [kind] is loaded. */
-    fun setSpeed(kind: ChatAudioKind, speed: Float) {
-        controller?.takeIf { _state.value.kind == kind }?.setPlaybackSpeed(speed)
+    /** Applies [speed] if a message of [kind] of the account [internalUserId] is loaded. */
+    fun setSpeed(internalUserId: Long, kind: ChatAudioKind, speed: Float) {
+        val state = _state.value
+        controller
+            ?.takeIf { state.kind == kind && state.currentKey?.internalUserId == internalUserId }
+            ?.setPlaybackSpeed(speed)
+    }
+
+    /** Skips to the next item, in shuffled order if shuffling. */
+    fun skipToNext() {
+        runWithController { it.seekToNext() }
+    }
+
+    /** Restarts the current item, or skips to the previous one if the current one only just started. */
+    fun skipToPrevious() {
+        runWithController { it.seekToPrevious() }
+    }
+
+    /** Sets shuffling and repeating; the playback service only applies them to audio files. */
+    fun setPlaybackModes(shuffleEnabled: Boolean, repeatMode: ChatAudioRepeatMode) {
+        runWithController {
+            it.shuffleModeEnabled = shuffleEnabled
+            it.repeatMode = repeatMode.toPlayerRepeatMode()
+        }
+    }
+
+    /** Plays the item at [index] of the queue, a long recording from where it was left; pauses it if it is current. */
+    fun playQueueItem(index: Int) {
+        runWithController { controller ->
+            if (index == controller.currentMediaItemIndex) {
+                controller.pauseOrResume()
+            } else if (index in 0 until controller.mediaItemCount) {
+                val key = ChatAudioKey.fromMediaId(controller.getMediaItemAt(index).mediaId)
+                withResumePosition(controller, key) { startPositionMs ->
+                    controller.seekTo(index, startPositionMs)
+                    if (controller.playbackState == Player.STATE_IDLE) {
+                        controller.prepare()
+                    }
+                    controller.play()
+                }
+            }
+        }
     }
 
     fun pause() {
@@ -106,25 +152,9 @@ class ChatAudioPlayer(context: Context, private val store: ChatAudioStore) : Def
     /** Stops playback and unloads the queue, which also removes the media notification. */
     fun stop() {
         controller?.let { controller ->
-            rememberPosition(controller)
+            controller.rememberPositionIn(store)
             controller.stop()
             controller.clearMediaItems()
-        }
-    }
-
-    private fun startQueue(controller: MediaController, queue: List<ChatAudioTrack>, speed: Float) {
-        rememberPosition(controller)
-        val startPositionMs = store.metadataFor(queue.first().key)?.resumePosition ?: 0L
-        controller.setMediaItems(queue.map { it.toMediaItem() }, 0, startPositionMs)
-        controller.setPlaybackSpeed(speed)
-        controller.prepare()
-        controller.play()
-    }
-
-    private fun rememberPosition(controller: MediaController) {
-        val key = controller.chatAudioKey()
-        if (key != null && controller.playbackState != Player.STATE_ENDED) {
-            store.rememberPosition(key, controller.currentPosition, controller.duration)
         }
     }
 
@@ -170,6 +200,20 @@ class ChatAudioPlayer(context: Context, private val store: ChatAudioStore) : Def
         controllerFuture = null
     }
 
+    /**
+     * Runs [action] with the position [key] should resume from, once what is persisted about it is loaded, and only
+     * if the screen is still connected through [controller].
+     */
+    private fun withResumePosition(controller: MediaController, key: ChatAudioKey?, action: (Long) -> Unit) {
+        scope.launch {
+            val startPositionMs = key?.let { store.loadNow(it)?.resumePosition } ?: 0L
+            if (controller === this@ChatAudioPlayer.controller) {
+                action(startPositionMs)
+                updateState()
+            }
+        }
+    }
+
     private fun runWithController(action: (MediaController) -> Unit) {
         val connected = controller
         if (connected == null) {
@@ -212,6 +256,27 @@ private fun ListenableFuture<MediaController>.controllerOrNull(): MediaControlle
 
 private fun Player.chatAudioKey(): ChatAudioKey? = ChatAudioKey.fromMediaId(currentMediaItem?.mediaId)
 
+private fun Player.startQueue(
+    store: ChatAudioStore,
+    queue: List<ChatAudioTrack>,
+    startIndex: Int,
+    startPositionMs: Long,
+    speed: Float
+) {
+    rememberPositionIn(store)
+    setMediaItems(queue.map { it.toMediaItem() }, startIndex, startPositionMs)
+    setPlaybackSpeed(speed)
+    prepare()
+    play()
+}
+
+private fun Player.rememberPositionIn(store: ChatAudioStore) {
+    val key = chatAudioKey()
+    if (key != null && playbackState != Player.STATE_ENDED) {
+        store.rememberPosition(key, currentPosition, duration)
+    }
+}
+
 /** True while playback is requested and not held back by an error, the end of the queue or another app. */
 private fun Player.wantsToPlay(): Boolean =
     playWhenReady &&
@@ -226,6 +291,7 @@ private fun Player.pauseOrResume() {
         when (playbackState) {
             Player.STATE_IDLE -> prepare()
             Player.STATE_ENDED -> seekToDefaultPosition()
+            Player.STATE_BUFFERING, Player.STATE_READY -> Unit
         }
         play()
     }
@@ -239,6 +305,7 @@ private fun Player.toPlaybackState(): ChatAudioPlaybackState {
     } else {
         ChatAudioPlaybackState(
             currentKey = key,
+            currentThreadId = mediaItem.chatAudioThreadId(),
             kind = mediaItem.chatAudioKind(),
             title = mediaItem.mediaMetadata.title?.toString().orEmpty(),
             subtitle = mediaItem.mediaMetadata.artist?.toString().orEmpty(),
@@ -247,7 +314,24 @@ private fun Player.toPlaybackState(): ChatAudioPlaybackState {
             positionMs = currentPosition.coerceAtLeast(0L),
             durationMs = duration.coerceAtLeast(0L),
             speed = playbackParameters.speed,
-            error = playerError?.toChatAudioError()
+            error = playerError?.toChatAudioError(),
+            shuffleEnabled = shuffleModeEnabled,
+            repeatMode = chatAudioRepeatModeOf(repeatMode),
+            hasNext = hasNextMediaItem(),
+            queue = queueItems()
         )
     }
 }
+
+private fun Player.queueItems(): List<ChatAudioQueueItem> =
+    (0 until mediaItemCount).mapNotNull { index ->
+        val mediaItem = getMediaItemAt(index)
+        ChatAudioKey.fromMediaId(mediaItem.mediaId)?.let { key ->
+            ChatAudioQueueItem(
+                index = index,
+                key = key,
+                title = mediaItem.mediaMetadata.title?.toString().orEmpty(),
+                subtitle = mediaItem.mediaMetadata.artist?.toString().orEmpty()
+            )
+        }
+    }

@@ -8,6 +8,8 @@
 package com.nextcloud.talk.callnotification
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
@@ -15,8 +17,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
-import android.widget.Toast
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
 import autodagger.AutoInjector
 import com.nextcloud.talk.R
 import com.nextcloud.talk.activities.CallActivity
@@ -24,13 +27,12 @@ import com.nextcloud.talk.activities.CallBaseActivity
 import com.nextcloud.talk.api.NcApi
 import com.nextcloud.talk.application.NextcloudTalkApplication
 import com.nextcloud.talk.application.NextcloudTalkApplication.Companion.sharedApplication
+import com.nextcloud.talk.call.TelecomManager
 import com.nextcloud.talk.data.user.model.User
 import com.nextcloud.talk.databinding.CallNotificationActivityBinding
 import com.nextcloud.talk.extensions.loadUserAvatar
 import com.nextcloud.talk.models.json.participants.ParticipantDto
-import com.nextcloud.talk.users.UserManager
 import com.nextcloud.talk.utils.ApiUtils
-import com.nextcloud.talk.utils.CapabilitiesUtil
 import com.nextcloud.talk.utils.CapabilitiesUtil.hasSpreedFeatureCapability
 import com.nextcloud.talk.utils.NotificationUtils
 import com.nextcloud.talk.utils.SpreedFeatures
@@ -38,7 +40,7 @@ import com.nextcloud.talk.utils.bundle.BundleKeys
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_CALL_VOICE_ONLY
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_ROOM_ONE_TO_ONE
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_ROOM_TOKEN
-import kotlinx.coroutines.runBlocking
+import com.nextcloud.talk.receivers.DeclineCallReceiver
 import okhttp3.Cache
 import java.io.IOException
 import javax.inject.Inject
@@ -55,30 +57,29 @@ class CallNotificationActivity : CallBaseActivity() {
     var cache: Cache? = null
 
     @Inject
-    lateinit var userManager: UserManager
-
+    lateinit var telecomManager: TelecomManager
     private var roomToken: String? = null
     private var notificationTimestamp: Int? = null
     private var displayName: String? = null
     private var callFlag: Int = 0
     private var isOneToOneCall: Boolean = true
     private var conversationName: String? = null
-    private var internalUserId: Long = -1
-
-    private var userBeingCalled: User? = null
+    private lateinit var userBeingCalled: User
+    private var isCacheEvicted = false
     private var leavingScreen = false
-    private var handler: Handler? = null
+    private var wasLastShownInPip = false
+    private val handler = Handler(Looper.getMainLooper())
     private var binding: CallNotificationActivityBinding? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sharedApplication!!.componentApplication.inject(this)
+        userBeingCalled = setUpBoundUserOrFinish() ?: return
         binding = CallNotificationActivityBinding.inflate(layoutInflater)
         setContentView(binding!!.root)
         hideNavigationIfNoPipAvailable()
 
         handleExtras()
-        userBeingCalled = runBlocking { userManager.getUserWithId(internalUserId) }
 
         setupCallTypeDescription()
         setupCallAnswerButtons()
@@ -86,23 +87,40 @@ class CallNotificationActivity : CallBaseActivity() {
         setupAvatar(isOneToOneCall, conversationName)
         initClickListeners()
         setupNotificationCanceledRoutine()
+        // a window recreated for another call while in picture in picture gets no mode change
+        if (isInPictureInPictureMode) {
+            isInPipMode = true
+            wasLastShownInPip = true
+            updateUiForPipMode()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val newNotificationId = intent.extras?.let { notificationIdOrNull(it) } ?: return
+        // a window still open for an earlier call is set up again for the new one
+        if (newNotificationId != notificationTimestamp) {
+            Log.d(TAG, "onNewIntent: another incoming call, recreating the window")
+            handler.removeCallbacksAndMessages(null)
+            setIntent(intent)
+            recreate()
+        }
     }
 
     private fun handleExtras() {
         val extras = intent.extras!!
         roomToken = extras.getString(KEY_ROOM_TOKEN, "")
-        notificationTimestamp = extras.getInt(BundleKeys.KEY_NOTIFICATION_TIMESTAMP)
+        notificationTimestamp = notificationIdOrNull(extras)
         displayName = extras.getString(BundleKeys.KEY_CONVERSATION_DISPLAY_NAME, "")
         callFlag = extras.getInt(BundleKeys.KEY_CALL_FLAG)
         isOneToOneCall = extras.getBoolean(KEY_ROOM_ONE_TO_ONE)
         conversationName = extras.getString(BundleKeys.KEY_CONVERSATION_NAME, "")
-        internalUserId = extras.getLong(BundleKeys.KEY_INTERNAL_USER_ID)
     }
 
     private fun setupAvatar(isOneToOneCall: Boolean, conversationName: String?) {
         if (isOneToOneCall) {
             binding!!.avatarImageView.loadUserAvatar(
-                userBeingCalled!!,
+                userBeingCalled,
                 conversationName!!,
                 true,
                 false
@@ -114,7 +132,7 @@ class CallNotificationActivity : CallBaseActivity() {
 
     private fun hasCallFlagsCapability(): Boolean {
         val apiVersion = ApiUtils.getConversationApiVersion(
-            userBeingCalled!!,
+            userBeingCalled,
             intArrayOf(
                 ApiUtils.API_V4,
                 ApiUtils.API_V3,
@@ -124,7 +142,7 @@ class CallNotificationActivity : CallBaseActivity() {
 
         return apiVersion >= ApiUtils.API_V3 &&
             hasSpreedFeatureCapability(
-                userBeingCalled?.capabilities?.spreedCapability,
+                userBeingCalled.capabilities?.spreedCapability,
                 SpreedFeatures.CONVERSATION_CALL_FLAGS
             )
     }
@@ -162,22 +180,37 @@ class CallNotificationActivity : CallBaseActivity() {
     }
 
     private fun setupNotificationCanceledRoutine() {
-        val notificationHandler = Handler(Looper.getMainLooper())
-        notificationHandler.post(object : Runnable {
+        val notificationId = notificationTimestamp
+        if (notificationId == null) {
+            // no notification backs this window, so there is no call to show
+            finish()
+            return
+        }
+        handler.post(object : Runnable {
             override fun run() {
-                if (NotificationUtils.isNotificationVisible(context, notificationTimestamp!!.toInt())) {
-                    notificationHandler.postDelayed(this, ONE_SECOND)
+                if (NotificationUtils.isNotificationVisible(context, notificationId)) {
+                    handler.postDelayed(this, ONE_SECOND)
                 } else {
+                    if (!leavingScreen) {
+                        telecomManager.endRingingCall(roomToken)
+                    }
                     finish()
                 }
             }
         })
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!isInPictureInPictureMode) {
+            wasLastShownInPip = false
+        }
+    }
+
     override fun onStart() {
         super.onStart()
-        if (handler == null) {
-            handler = Handler()
+        if (!isCacheEvicted) {
+            isCacheEvicted = true
             try {
                 cache!!.evictAll()
             } catch (e: IOException) {
@@ -202,34 +235,36 @@ class CallNotificationActivity : CallBaseActivity() {
 
     private fun hangup() {
         leavingScreen = true
+        val declineIntent = Intent(this, DeclineCallReceiver::class.java).apply {
+            putExtra(BundleKeys.KEY_NOTIFICATION_TIMESTAMP, notificationTimestamp)
+            putExtra(KEY_ROOM_TOKEN, roomToken)
+        }
+        sendBroadcast(declineIntent)
         finish()
     }
 
     private fun proceedToCall() {
-        if (CapabilitiesUtil.isCallEndToEndEncryptionEnabled(userBeingCalled?.capabilities?.spreedCapability)) {
-            Toast.makeText(context, R.string.nc_call_e2ee_not_supported, Toast.LENGTH_LONG).show()
-            hangup()
-            return
-        }
+        // onStop() cancels the notification; the canceled-routine must not read that as the ring being withdrawn
+        leavingScreen = true
         val callIntent = Intent(this, CallActivity::class.java)
         intent.putExtra(KEY_ROOM_ONE_TO_ONE, isOneToOneCall)
         callIntent.putExtras(intent.extras!!)
         startActivity(callIntent)
+        // stops the ringing, the notification check then closes this window
+        dismissCallNotification()
+    }
+
+    private fun dismissCallNotification() {
+        notificationTimestamp?.let { NotificationManagerCompat.from(context).cancel(it) }
     }
 
     private fun isInCallWithVideo(callFlag: Int): Boolean = (callFlag and ParticipantDto.InCallFlags.WITH_VIDEO) > 0
 
-    override fun onStop() {
-        val notificationManager = NotificationManagerCompat.from(context)
-        notificationManager.cancel(notificationTimestamp!!)
-        super.onStop()
-    }
-
     public override fun onDestroy() {
-        leavingScreen = true
-        if (handler != null) {
-            handler!!.removeCallbacksAndMessages(null)
-            handler = null
+        handler.removeCallbacksAndMessages(null)
+        // closing the picture in picture window finishes the window on older Android versions
+        if (isFinishing && wasLastShownInPip) {
+            dismissCallNotification()
         }
         super.onDestroy()
     }
@@ -238,9 +273,27 @@ class CallNotificationActivity : CallBaseActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
+            wasLastShownInPip = true
             updateUiForPipMode()
         } else {
             updateUiForNormalMode()
+            handler.postDelayed({ hangupIfPipWindowWasClosed() }, ONE_SECOND)
+        }
+    }
+
+    /**
+     * Closing the picture in picture window only stops the window, while expanding it starts the window again. The
+     * start may come after the mode change, so it is checked later. While the device is locked the window can not
+     * have been closed, it waits behind the lock screen to be shown.
+     */
+    private fun hangupIfPipWindowWasClosed() {
+        val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (!isInPictureInPictureMode &&
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+            !keyguardManager.isKeyguardLocked
+        ) {
+            Log.d(TAG, "picture in picture window was closed")
+            hangup()
         }
     }
 
@@ -261,5 +314,17 @@ class CallNotificationActivity : CallBaseActivity() {
     companion object {
         private val TAG = CallNotificationActivity::class.simpleName
         const val ONE_SECOND: Long = 1000
+
+        /**
+         * The call notification id is the push message timestamp cut to an Int, so 0 and negative values are valid
+         * ids. Only a missing extra means that no notification backs the window.
+         */
+        @VisibleForTesting
+        fun notificationIdOrNull(extras: Bundle): Int? =
+            if (extras.containsKey(BundleKeys.KEY_NOTIFICATION_TIMESTAMP)) {
+                extras.getInt(BundleKeys.KEY_NOTIFICATION_TIMESTAMP)
+            } else {
+                null
+            }
     }
 }
