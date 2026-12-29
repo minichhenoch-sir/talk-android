@@ -103,6 +103,11 @@
         tools:ignore="UnusedAttribute"
         tools:replace="label, icon, theme, name, allowBackup">
 
+        <!-- the conversation list and a chat side by side, see TwoPaneLayout -->
+        <property
+            android:name="android.window.PROPERTY_ACTIVITY_EMBEDDING_SPLITS_ENABLED"
+            android:value="true" />
+
         <meta-data
             android:name="android.max_aspect"
             android:value="10"/>

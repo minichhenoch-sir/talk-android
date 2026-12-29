@@ -249,6 +249,7 @@ import com.nextcloud.talk.utils.Mimetype
 import com.nextcloud.talk.utils.NotificationUtils
 import com.nextcloud.talk.utils.ParticipantPermissions
 import com.nextcloud.talk.utils.SpreedFeatures
+import com.nextcloud.talk.utils.TwoPaneLayout
 import com.nextcloud.talk.utils.UriUtils
 import com.nextcloud.talk.utils.VibrationUtils
 import com.nextcloud.talk.utils.bundle.BundleKeys
@@ -284,6 +285,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -553,7 +555,8 @@ class ChatActivity :
     }
 
     private fun navigateUp() {
-        if (backReturnsToCaller || (!openedViaNotification && isChatThread()) || isListOfAccountDirectlyBelow()) {
+        val isListBelow = TwoPaneLayout.isShown(this) || isListOfAccountDirectlyBelow()
+        if (backReturnsToCaller || (!openedViaNotification && isChatThread()) || isListBelow) {
             onBackPressedCallback.isEnabled = false
             onBackPressedDispatcher.onBackPressed()
         } else {
@@ -2445,7 +2448,12 @@ class ChatActivity :
                 recentThreads.mapNotNull { it.toMenuItem() }.take(MAX_RECENT_THREADS_IN_MENU)
             }
             val otherUnreadConversations by remember {
-                accountsUnreadCounter.countBesides(conversationUserId, roomToken)
+                // the list next to the chat shows them already
+                if (TwoPaneLayout.isShown(this)) {
+                    flowOf(0)
+                } else {
+                    accountsUnreadCounter.countBesides(conversationUserId, roomToken)
+                }
             }.collectAsStateWithLifecycle(0)
             val canForwardSelection by produceState(
                 false,

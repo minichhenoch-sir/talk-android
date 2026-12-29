@@ -122,6 +122,7 @@ import com.nextcloud.talk.utils.ShareUtils
 import com.nextcloud.talk.utils.SharedFileCopies
 import com.nextcloud.talk.utils.ShortcutManagerHelper
 import com.nextcloud.talk.utils.SpreedFeatures
+import com.nextcloud.talk.utils.TwoPaneLayout
 import com.nextcloud.talk.utils.UnifiedPushUtils
 import com.nextcloud.talk.utils.UserIdUtils
 import com.nextcloud.talk.utils.bundle.BundleKeys
@@ -1037,7 +1038,7 @@ class ConversationsListActivity : BaseActivity() {
             R.anim.account_switch_exit
         )
         startActivity(accountIntent, transition.toBundle())
-        finish()
+        TwoPaneLayout.finishWithChat(this)
     }
 
     fun showSnackbar(text: String) {

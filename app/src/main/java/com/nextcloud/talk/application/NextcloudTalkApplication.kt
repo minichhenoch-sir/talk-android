@@ -62,6 +62,7 @@ import com.nextcloud.talk.utils.DeviceUtils
 import com.nextcloud.talk.utils.LiveActivities
 import com.nextcloud.talk.utils.NotificationUtils
 import com.nextcloud.talk.utils.SharedFileCopies
+import com.nextcloud.talk.utils.TwoPaneLayout
 import com.nextcloud.talk.utils.UploadSourceGrants
 import com.nextcloud.talk.utils.database.arbitrarystorage.ArbitraryStorageModule
 import com.nextcloud.talk.utils.database.user.UserModule
@@ -239,16 +240,21 @@ class NextcloudTalkApplication :
         Coil.setImageLoader(buildDefaultImageLoader())
         setAppTheme(appPreferences.theme)
         super.onCreate()
+        TwoPaneLayout.register(this)
 
         DeviceUtils.ignoreSpecialBatteryFeatures()
 
         initWorkers()
 
-        val config = BundledEmojiCompatConfig(this)
-        config.setReplaceAll(true)
-        val emojiCompat = EmojiCompat.init(config)
+        initEmojiCompat()
 
         NotificationUtils.registerNotificationChannels(applicationContext, appPreferences)
+    }
+
+    private fun initEmojiCompat() {
+        val config = BundledEmojiCompatConfig(this)
+        config.setReplaceAll(true)
+        EmojiCompat.init(config)
     }
 
     private fun initWorkers() {
