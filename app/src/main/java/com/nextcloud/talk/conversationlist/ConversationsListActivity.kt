@@ -125,6 +125,7 @@ import com.nextcloud.talk.utils.UnifiedPushUtils
 import com.nextcloud.talk.utils.UserIdUtils
 import com.nextcloud.talk.utils.bundle.BundleKeys
 import com.nextcloud.talk.utils.bundle.BundleKeys.ADD_ADDITIONAL_ACCOUNT
+import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_ACCOUNT_SWITCH_DIRECTION
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_CALL_VOICE_ONLY
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_CONVERSATION_NAME
 import com.nextcloud.talk.utils.bundle.BundleKeys.KEY_FORWARD_HIDE_SOURCE_ROOM
@@ -309,6 +310,8 @@ class ConversationsListActivity : BaseActivity() {
         // kept for a recreation, which would otherwise remove the account from the intent again
         intent = intentOfAccount(this, intent, currentUser.id)
         if (savedInstanceState == null) {
+            val directionName = intent.getStringExtra(KEY_ACCOUNT_SWITCH_DIRECTION)
+            avatarEnterDirectionState.value = AccountSwitchDirection.entries.find { it.name == directionName }
             AppTasks.removeTasksLeftInRecents(this)
         }
         setUpOncePerProcess()
@@ -442,6 +445,9 @@ class ConversationsListActivity : BaseActivity() {
 
     private var accountSwitchJob: Job? = null
 
+    // how the avatar slides in once after the account was switched with a swipe
+    private val avatarEnterDirectionState = MutableStateFlow<AccountSwitchDirection?>(null)
+
     // set once the shared content was passed on to the chat that was picked for it
     private var isSharePassedOn = false
 
@@ -493,6 +499,7 @@ class ConversationsListActivity : BaseActivity() {
             forwardMessageFlow = forwardMessageState,
             hasMultipleAccountsFlow = hasMultipleAccountsState,
             showAccountDialogFlow = showAccountDialogState,
+            avatarEnterDirectionFlow = avatarEnterDirectionState,
             selectedConversationForOpsFlow = conversationsListViewModel.selectedConversationForOps
         )
 
@@ -561,6 +568,7 @@ class ConversationsListActivity : BaseActivity() {
                 }
             },
             onAvatarSwipe = ::switchToNeighbourAccount,
+            onAvatarEntered = { avatarEnterDirectionState.value = null },
             onNavigateBack = { onBackPressedDispatcher.onBackPressed() },
             onAccountChooserClick = {
                 ChooseAccountShareToDialogFragment.newInstance(currentUser)
@@ -2068,6 +2076,7 @@ class ConversationsListActivity : BaseActivity() {
                 intent.removeExtra(KEY_FORWARD_MSG_TEXT)
                 intent.removeExtra(KEY_FORWARD_MSG_TEXTS)
                 intent.removeExtra(KEY_FORWARD_HIDE_SOURCE_ROOM)
+                intent.removeExtra(KEY_ACCOUNT_SWITCH_DIRECTION)
             }
         }
 

@@ -96,6 +96,7 @@ data class ConversationsListScreenState(
     val forwardMessageFlow: StateFlow<Boolean>,
     val hasMultipleAccountsFlow: StateFlow<Boolean>,
     val showAccountDialogFlow: StateFlow<Boolean>,
+    val avatarEnterDirectionFlow: StateFlow<AccountSwitchDirection?>,
     val selectedConversationForOpsFlow: StateFlow<ConversationModel?>
 )
 
@@ -119,6 +120,7 @@ data class ConversationsListScreenCallbacks(
     val onThreadsClick: () -> Unit,
     val onAvatarClick: () -> Unit,
     val onAvatarSwipe: (AccountSwitchDirection) -> Unit,
+    val onAvatarEntered: () -> Unit,
     val onNavigateBack: () -> Unit,
     val onAccountChooserClick: () -> Unit,
     val onNewConversation: () -> Unit,
@@ -180,6 +182,7 @@ fun ConversationsListScreen(
     val showShareTo by state.showShareToFlow.collectAsStateWithLifecycle()
     val isForward by state.forwardMessageFlow.collectAsStateWithLifecycle()
     val hasMultipleAccounts by state.hasMultipleAccountsFlow.collectAsStateWithLifecycle()
+    val avatarEnterDirection by state.avatarEnterDirectionFlow.collectAsStateWithLifecycle()
     val showAccountDialog by state.showAccountDialogFlow.collectAsStateWithLifecycle()
     val showEcosystem by state.showEcosystemFlow.collectAsStateWithLifecycle()
     val selectedConversationForOps by state.selectedConversationForOpsFlow.collectAsStateWithLifecycle()
@@ -280,7 +283,8 @@ fun ConversationsListScreen(
                             credentials = state.credentials,
                             showFilterActive = showFilterActive,
                             showThreadsButton = showThreadsButton,
-                            isSearchLoading = isSearchLoading
+                            isSearchLoading = isSearchLoading,
+                            avatarEnterDirection = avatarEnterDirection
                         ),
                         actions = ConversationListTopBarActions(
                             onSearchQueryChange = { viewModel.setSearchQuery(it) },
@@ -293,6 +297,7 @@ fun ConversationsListScreen(
                             onThreadsClick = callbacks.onThreadsClick,
                             onAvatarClick = callbacks.onAvatarClick,
                             onAvatarSwipe = callbacks.onAvatarSwipe.takeIf { hasMultipleAccounts },
+                            onAvatarEntered = callbacks.onAvatarEntered,
                             onNavigateBack = callbacks.onNavigateBack,
                             onAccountChooserClick = callbacks.onAccountChooserClick
                         )

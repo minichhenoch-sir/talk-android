@@ -41,6 +41,7 @@ class ConversationsListEntryPointTest {
             .putExtra(BundleKeys.KEY_FORWARD_MSG_TEXT, "forwarded")
             .putStringArrayListExtra(BundleKeys.KEY_FORWARD_MSG_TEXTS, arrayListOf("first", "second"))
             .putExtra(BundleKeys.KEY_FORWARD_HIDE_SOURCE_ROOM, "efgh5678")
+            .putExtra(BundleKeys.KEY_ACCOUNT_SWITCH_DIRECTION, "NEXT")
 
     @Test
     fun `the extras of the app are removed from an intent of another app`() {

@@ -10,6 +10,7 @@ import android.app.Activity
 import com.nextcloud.talk.conversationlist.ConversationsListActivity
 import com.nextcloud.talk.data.user.model.User
 import com.nextcloud.talk.users.UserManager
+import com.nextcloud.talk.utils.bundle.BundleKeys
 import java.net.CookieManager
 import javax.inject.Inject
 
@@ -19,12 +20,17 @@ class AccountSwitcher @Inject constructor(
     private val cookieManager: CookieManager
 ) {
 
-    /** Switches to [user] and returns true, or returns false if it could not be set as the default account. */
-    suspend fun switchTo(activity: Activity, user: User): Boolean {
+    /**
+     * Switches to [user] and returns true, or returns false if it could not be set as the default account. With a
+     * [direction], the avatar of the new account slides in that way.
+     */
+    suspend fun switchTo(activity: Activity, user: User, direction: AccountSwitchDirection? = null): Boolean {
         val isSwitched = userManager.setUserAsActive(user)
         if (isSwitched) {
             cookieManager.cookieStore.removeAll()
-            activity.startActivity(ConversationsListActivity.createInPlaceAccountSwitchIntent(activity, user.id!!))
+            val intent = ConversationsListActivity.createInPlaceAccountSwitchIntent(activity, user.id!!)
+            direction?.let { intent.putExtra(BundleKeys.KEY_ACCOUNT_SWITCH_DIRECTION, it.name) }
+            activity.startActivity(intent)
         }
         return isSwitched
     }
@@ -35,7 +41,7 @@ class AccountSwitcher @Inject constructor(
      */
     suspend fun switchToNeighbour(activity: Activity, currentUserId: Long, direction: AccountSwitchDirection): Boolean {
         val user = neighbourOf(userManager.getUsersNotScheduledForDeletion(), currentUserId, direction)
-        return user != null && switchTo(activity, user)
+        return user != null && switchTo(activity, user, direction)
     }
 }
 

@@ -90,5 +90,6 @@ object BundleKeys {
     const val KEY_FROM_QR: String = "KEY_FROM_QR"
     const val KEY_OPENED_VIA_NOTIFICATION: String = "KEY_OPENED_VIA_NOTIFICATION"
     const val KEY_TOP_OF_NEW_BACK_STACK: String = "KEY_TOP_OF_NEW_BACK_STACK"
+    const val KEY_ACCOUNT_SWITCH_DIRECTION: String = "KEY_ACCOUNT_SWITCH_DIRECTION"
     const val KEY_UPCOMING_EVENT: String = "KEY_UPCOMING_EVENT"
 }

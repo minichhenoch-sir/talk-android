@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
@@ -113,6 +114,49 @@ class AccountSwipeTest {
         composeRule.runOnIdle { action.action() }
 
         assertEquals(listOf(AccountSwitchDirection.NEXT), switches)
+    }
+
+    private var entered = 0
+
+    private fun showAvatarAfterSwitch(direction: AccountSwitchDirection?) {
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            Box(
+                modifier = Modifier
+                    .slideInAfterSwitch(direction, isLoaded = true) { entered++ }
+                    .size(48.dp)
+                    .testTag(AVATAR)
+            )
+        }
+    }
+
+    private fun topOfAvatar() = avatar.getUnclippedBoundsInRoot().top.value
+
+    private fun assertSlidesInFrom(direction: AccountSwitchDirection, top: Float) {
+        showAvatarAfterSwitch(direction)
+        assertEquals(top, topOfAvatar(), 1f)
+
+        composeRule.mainClock.advanceTimeBy(1_000)
+
+        assertEquals(0f, topOfAvatar(), 1f)
+        assertEquals(1, entered)
+    }
+
+    @Test
+    fun `the avatar of the next account slides in from below`() = assertSlidesInFrom(AccountSwitchDirection.NEXT, 48f)
+
+    @Test
+    fun `the avatar of the previous account slides in from above`() =
+        assertSlidesInFrom(AccountSwitchDirection.PREVIOUS, -48f)
+
+    @Test
+    fun `without a swipe the avatar stays in its place`() {
+        showAvatarAfterSwitch(null)
+        assertEquals(0f, topOfAvatar(), 1f)
+
+        composeRule.mainClock.advanceTimeBy(1_000)
+
+        assertEquals(0, entered)
     }
 
     private companion object {

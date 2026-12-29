@@ -61,7 +61,9 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,7 +103,9 @@ data class ConversationListTopBarState(
     val credentials: String,
     val showFilterActive: Boolean,
     val showThreadsButton: Boolean,
-    val isSearchLoading: Boolean = false
+    val isSearchLoading: Boolean = false,
+    /** Set until the avatar has slid in after the account was switched with a swipe. */
+    val avatarEnterDirection: AccountSwitchDirection? = null
 )
 
 @Suppress("LongParameterList")
@@ -114,6 +118,7 @@ data class ConversationListTopBarActions(
     val onAvatarClick: () -> Unit = {},
     /** Null if there is no other account to switch to. */
     val onAvatarSwipe: ((AccountSwitchDirection) -> Unit)? = null,
+    val onAvatarEntered: () -> Unit = {},
     val onNavigateBack: () -> Unit = {},
     val onAccountChooserClick: () -> Unit = {}
 )
@@ -201,13 +206,7 @@ private fun TopBarSearchContent(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Spacer(modifier = Modifier.width(8.dp))
-                    AvatarButton(
-                        avatarUrl = state.avatarUrl,
-                        credentials = state.credentials,
-                        showBadge = state.showAvatarBadge,
-                        onClick = actions.onAvatarClick,
-                        onSwipe = actions.onAvatarSwipe
-                    )
+                    AvatarButton(state = state, actions = actions)
                 }
             }
         }
@@ -456,20 +455,16 @@ private fun TopBarTitleContent(
 }
 
 @Composable
-private fun AvatarButton(
-    avatarUrl: String?,
-    credentials: String,
-    showBadge: Boolean,
-    onClick: () -> Unit,
-    onSwipe: ((AccountSwitchDirection) -> Unit)?
-) {
+private fun AvatarButton(state: ConversationListTopBarState, actions: ConversationListTopBarActions) {
+    var isAvatarLoaded by remember { mutableStateOf(false) }
+    val onSwipe = actions.onAvatarSwipe
     val switchAccountLabel = stringResource(R.string.nc_switch_account)
     val switchModifier = onSwipe?.let { Modifier.swipeToSwitchAccount(it) } ?: Modifier
     val switchAction = onSwipe?.let { Modifier.switchAccountAction(switchAccountLabel, it) } ?: Modifier
     BadgedBox(
         modifier = switchModifier,
         badge = {
-            if (showBadge) {
+            if (state.showAvatarBadge) {
                 Badge(
                     containerColor = colorResource(R.color.badge_color),
                     modifier = Modifier.offset(x = (-BADGE_OFFSET_DP).dp, y = BADGE_OFFSET_DP.dp)
@@ -477,16 +472,20 @@ private fun AvatarButton(
             }
         }
     ) {
-        IconButton(onClick = onClick, modifier = switchAction) {
-            AsyncImage(
-                model = buildAvatarImageRequest(avatarUrl, credentials),
-                contentDescription = stringResource(R.string.nc_settings),
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape),
-                placeholder = painterResource(R.drawable.ic_user),
-                error = painterResource(R.drawable.ic_user)
-            )
+        IconButton(onClick = actions.onAvatarClick, modifier = switchAction) {
+            Box(modifier = Modifier.size(32.dp).clip(CircleShape)) {
+                AsyncImage(
+                    model = buildAvatarImageRequest(state.avatarUrl, state.credentials),
+                    contentDescription = stringResource(R.string.nc_settings),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .slideInAfterSwitch(state.avatarEnterDirection, isAvatarLoaded, actions.onAvatarEntered),
+                    placeholder = painterResource(R.drawable.ic_user),
+                    error = painterResource(R.drawable.ic_user),
+                    onSuccess = { isAvatarLoaded = true },
+                    onError = { isAvatarLoaded = true }
+                )
+            }
         }
     }
 }
