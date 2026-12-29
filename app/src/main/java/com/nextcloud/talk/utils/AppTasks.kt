@@ -71,6 +71,8 @@ object AppTasks {
      */
     const val LAUNCHER_ACTIVITY = "com.nextcloud.talk.activities.MainActivity"
 
+    private const val LIST_AND_SCREEN_ABOVE = 2
+
     /** Creates the intent the launcher starts the app with, in a new task or the running one of the app. */
     fun createLauncherIntent(context: Context): Intent =
         Intent()
@@ -139,6 +141,19 @@ object AppTasks {
      */
     fun isRunningAppTask(context: Context, taskId: Int): Boolean =
         findRunningAppTask(context) { it.taskIdCompat == taskId } != null
+
+    /**
+     * Whether the only screen of the task [taskId] above the conversation list at its root is the one shown, so that
+     * closing it returns to the list.
+     */
+    fun isDirectlyAboveConversationList(
+        context: Context,
+        taskId: Int,
+        appTasks: List<ActivityManager.AppTask> = appTasksOf(context)
+    ): Boolean =
+        findRunningAppTask(context, appTasks) {
+            it.taskIdCompat == taskId && it.numActivities == LIST_AND_SCREEN_ABOVE
+        } != null
 
     /**
      * The tasks among [appTasks] that are only left in the recents, without activities: those of [findAppTasks],

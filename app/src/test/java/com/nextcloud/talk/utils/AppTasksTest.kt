@@ -14,8 +14,10 @@ import com.nextcloud.talk.chat.ChatActivity
 import com.nextcloud.talk.conversationlist.ConversationsListActivity
 import com.nextcloud.talk.conversationlist.ShareActivity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -96,6 +98,26 @@ class AppTasksTest {
         val tasks = listOf(app, fromNotification, share)
 
         assertEquals(listOf(app, fromNotification), AppTasks.findTasksLeftInRecents(context, tasks))
+    }
+
+    @Test
+    fun `a screen is directly above the conversation list when only the list is below it`() {
+        listOf(launcherRoot, internalRoot).forEach { root ->
+            val tasks = listOf(task(root, numActivities = 2, taskId = 1))
+
+            assertTrue(AppTasks.isDirectlyAboveConversationList(context, 1, tasks))
+        }
+    }
+
+    @Test
+    fun `a screen is not directly above the conversation list with another screen between or without the list`() {
+        val withScreenBetween = task(launcherRoot, numActivities = 3, taskId = 1)
+        val withoutList = task(ChatActivity::class.java.name, numActivities = 2, taskId = 2)
+        val ofOtherTask = task(launcherRoot, numActivities = 2, taskId = 3)
+        val tasks = listOf(withScreenBetween, withoutList, ofOtherTask)
+
+        assertFalse(AppTasks.isDirectlyAboveConversationList(context, 1, tasks))
+        assertFalse(AppTasks.isDirectlyAboveConversationList(context, 2, tasks))
     }
 
     private val chatIntent = Intent().setClassName(context, ChatActivity::class.java.name)
