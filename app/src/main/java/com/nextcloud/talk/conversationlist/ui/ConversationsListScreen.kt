@@ -73,6 +73,7 @@ import com.nextcloud.talk.utils.CapabilitiesUtil
 import com.nextcloud.talk.utils.DisplayUtils
 import com.nextcloud.talk.utils.CapabilitiesUtil.hasSpreedFeatureCapability
 import com.nextcloud.talk.utils.SpreedFeatures
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -97,6 +98,8 @@ data class ConversationsListScreenState(
     val hasMultipleAccountsFlow: StateFlow<Boolean>,
     val showAccountDialogFlow: StateFlow<Boolean>,
     val avatarEnterDirectionFlow: StateFlow<AccountSwitchDirection?>,
+    /** The number of conversations with unread messages by the internal id of the account. */
+    val unreadCountsFlow: Flow<Map<Long, Int>>,
     val selectedConversationForOpsFlow: StateFlow<ConversationModel?>
 )
 
@@ -162,7 +165,9 @@ fun ConversationsListScreen(
     val searchQuery by viewModel.currentSearchQueryFlow.collectAsStateWithLifecycle()
     val isSearchLoading by viewModel.isSearchLoadingFlow.collectAsStateWithLifecycle()
     val filterState by viewModel.filterStateFlow.collectAsStateWithLifecycle()
-    val showAvatarBadge by viewModel.showAvatarBadge.collectAsStateWithLifecycle()
+    val hasInvitationsOfOtherAccounts by viewModel.showAvatarBadge.collectAsStateWithLifecycle()
+    val unreadCounts by state.unreadCountsFlow.collectAsStateWithLifecycle(emptyMap())
+    val showAvatarBadge = hasInvitationsOfOtherAccounts || unreadCounts.keys.any { it != state.currentUser?.id }
     val threadsState by viewModel.threadsExistState.collectAsStateWithLifecycle()
     val federationHintVisible by viewModel.federationInvitationHintVisible.collectAsStateWithLifecycle()
     val conversationTags by tagsViewModel.conversationTagsFlow.collectAsStateWithLifecycle()

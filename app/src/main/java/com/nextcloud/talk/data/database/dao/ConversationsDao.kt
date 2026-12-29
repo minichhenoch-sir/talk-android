@@ -14,6 +14,8 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import com.nextcloud.talk.data.database.model.ConversationEntity
+import com.nextcloud.talk.data.database.model.UnreadConversationCount
+import com.nextcloud.talk.models.json.conversations.ConversationEnums
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 
@@ -25,6 +27,22 @@ interface ConversationsDao {
     /** The internal ids of [accountId]'s conversations, without loading the conversations themselves. */
     @Query("SELECT internalId FROM Conversations where accountId = :accountId")
     suspend fun getConversationIdsForUser(accountId: Long): List<String>
+
+    /**
+     * How many conversations of each account have unread messages, without the accounts that have none. Archived
+     * conversations and those with the notification level [mutedLevel] don't count.
+     */
+    @Query(
+        """
+        SELECT accountId, COUNT(*) AS conversations FROM Conversations
+        WHERE unreadMessages > 0 AND hasArchived = 0 AND notificationLevel != :mutedLevel
+        AND accountId IN (SELECT id FROM User WHERE scheduledForDeletion = 0)
+        GROUP BY accountId
+        """
+    )
+    fun getUnreadConversationCounts(
+        mutedLevel: ConversationEnums.NotificationLevel = ConversationEnums.NotificationLevel.NEVER
+    ): Flow<List<UnreadConversationCount>>
 
     @Query("SELECT * FROM Conversations where accountId = :accountId AND token = :token")
     fun getConversationForUser(accountId: Long, token: String): Flow<ConversationEntity?>

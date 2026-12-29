@@ -73,6 +73,7 @@ import com.nextcloud.talk.contacts.ContactsActivity
 import com.nextcloud.talk.contacts.ContactsViewModel
 import com.nextcloud.talk.conversation.RenameConversationDialogFragment
 import com.nextcloud.talk.conversationlist.data.ConversationListOrder
+import com.nextcloud.talk.conversationlist.data.AccountsUnreadCounter
 import com.nextcloud.talk.conversationlist.ui.ConversationOpsAction
 import com.nextcloud.talk.conversationlist.ui.ConversationsListScreen
 import com.nextcloud.talk.conversationlist.ui.ConversationsListScreenCallbacks
@@ -188,6 +189,9 @@ class ConversationsListActivity : BaseActivity() {
 
     @Inject
     lateinit var accountSwitcher: AccountSwitcher
+
+    @Inject
+    lateinit var accountsUnreadCounter: AccountsUnreadCounter
 
     @Inject
     lateinit var contactsViewModelFactory: ContactsViewModel.Factory
@@ -325,6 +329,7 @@ class ConversationsListActivity : BaseActivity() {
         }
 
         startForegroundRefreshLoop()
+        startOtherAccountsSyncLoop()
 
         setSupportActionBar(null)
         forwardMessageState.value = intent.getBooleanExtra(KEY_FORWARD_MSG_FLAG, false)
@@ -500,6 +505,7 @@ class ConversationsListActivity : BaseActivity() {
             hasMultipleAccountsFlow = hasMultipleAccountsState,
             showAccountDialogFlow = showAccountDialogState,
             avatarEnterDirectionFlow = avatarEnterDirectionState,
+            unreadCountsFlow = accountsUnreadCounter.counts,
             selectedConversationForOpsFlow = conversationsListViewModel.selectedConversationForOps
         )
 
@@ -1049,6 +1055,18 @@ class ConversationsListActivity : BaseActivity() {
                 while (isActive) {
                     delay(FOREGROUND_REFRESH_INTERVAL_MILLIS)
                     currentUser?.let { conversationsListViewModel.refreshRoomsIfIdle(it) }
+                }
+            }
+        }
+    }
+
+    /** Keeps the unread counts of the other accounts up to date while this screen is resumed. */
+    private fun startOtherAccountsSyncLoop() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (isActive) {
+                    accountsUnreadCounter.syncOtherAccounts(currentUser.id!!)
+                    delay(AccountsUnreadCounter.MIN_SYNC_INTERVAL_MILLIS)
                 }
             }
         }

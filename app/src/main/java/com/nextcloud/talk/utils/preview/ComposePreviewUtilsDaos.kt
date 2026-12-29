@@ -14,6 +14,7 @@ import com.nextcloud.talk.data.database.model.ChatBlockEntity
 import com.nextcloud.talk.data.database.model.ChatMessageEntity
 import com.nextcloud.talk.data.database.model.SendStatus
 import com.nextcloud.talk.data.database.model.ConversationEntity
+import com.nextcloud.talk.data.database.model.UnreadConversationCount
 import com.nextcloud.talk.data.storage.ArbitraryStoragesRepository
 import com.nextcloud.talk.data.storage.model.ArbitraryStorage
 import com.nextcloud.talk.data.storage.model.ArbitraryStorageEntity
@@ -24,6 +25,7 @@ import com.nextcloud.talk.data.user.model.UserCredentialsUpdate
 import com.nextcloud.talk.data.user.model.UserDisplayNameUpdate
 import com.nextcloud.talk.data.user.model.UserEntity
 import com.nextcloud.talk.data.user.model.UserExternalSignalingServerUpdate
+import com.nextcloud.talk.models.json.conversations.ConversationEnums
 import com.nextcloud.talk.models.json.push.PushConfigurationState
 import io.reactivex.Maybe
 import kotlinx.coroutines.flow.Flow
@@ -314,6 +316,10 @@ class DummyConversationDaoImpl : ConversationsDao {
     override fun getConversationsForUser(accountId: Long): Flow<List<ConversationEntity>> = flowOf()
 
     override suspend fun getConversationIdsForUser(accountId: Long): List<String> = emptyList()
+
+    override fun getUnreadConversationCounts(
+        mutedLevel: ConversationEnums.NotificationLevel
+    ): Flow<List<UnreadConversationCount>> = flowOf()
 
     override fun getConversationForUser(accountId: Long, token: String): Flow<ConversationEntity?> = flowOf()
 

@@ -57,7 +57,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -83,6 +86,9 @@ import com.nextcloud.talk.chooseaccount.viewmodel.StatusMessageViewModel
 import com.nextcloud.talk.chooseaccount.viewmodel.StatusUiState
 import com.nextcloud.talk.chooseaccount.viewmodel.StatusViewModel
 import com.nextcloud.talk.contacts.loadImage
+import com.nextcloud.talk.conversationlist.data.AccountsUnreadCounter
+import com.nextcloud.talk.conversationlist.ui.UnreadBadgeStyle
+import com.nextcloud.talk.conversationlist.ui.UnreadCountBadge
 import com.nextcloud.talk.dagger.modules.ViewModelFactoryWithParams
 import com.nextcloud.talk.data.network.NetworkMonitor
 import com.nextcloud.talk.data.user.model.User
@@ -132,6 +138,9 @@ class ChooseAccountDialogCompose {
     @Inject
     lateinit var networkMonitor: NetworkMonitor
 
+    @Inject
+    lateinit var accountsUnreadCounter: AccountsUnreadCounter
+
     lateinit var ecosystemManager: EcosystemManager
 
     private val userItems = mutableStateListOf<AccountItem>()
@@ -164,6 +173,7 @@ class ChooseAccountDialogCompose {
         val context = LocalContext.current
         val statusViewState by statusViewModel.statusViewState.collectAsStateWithLifecycle()
         val invitationsStateByUser by invitationsViewModel.invitationsStateByUser.collectAsStateWithLifecycle()
+        val unreadCounts by accountsUnreadCounter.counts.collectAsStateWithLifecycle(emptyMap())
         val isOnline by networkMonitor.isOnline.collectAsStateWithLifecycle()
         val isStatusAvailable = CapabilitiesUtil.isUserStatusAvailable(currentUser)
         ecosystemManager = EcosystemManager(activity)
@@ -223,7 +233,12 @@ class ChooseAccountDialogCompose {
                     openEcosystemMore(activity)
                 },
                 accountRowContent = { user ->
-                    AccountRow(user, activity) { shouldDismiss.value = true }
+                    AccountRow(
+                        userItem = user,
+                        unreadConversations = unreadCounts[user.user.id] ?: 0,
+                        activity = activity,
+                        onSelected = { shouldDismiss.value = true }
+                    )
                 },
                 statusIndicator = { modifier ->
                     StatusIndicator(modifier = modifier, status = status.value, context = context)
@@ -309,7 +324,12 @@ class ChooseAccountDialogCompose {
     }
 
     @Composable
-    private fun AccountRow(userItem: AccountItem, activity: Activity, onSelected: () -> Unit) {
+    private fun AccountRow(
+        userItem: AccountItem,
+        unreadConversations: Int,
+        activity: Activity,
+        onSelected: () -> Unit
+    ) {
         val scope = rememberCoroutineScope()
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -352,15 +372,7 @@ class ChooseAccountDialogCompose {
                 )
             }
 
-            if (userItem.pendingInvitation > 0) {
-                Box(
-                    modifier = Modifier
-                        .padding(end = 16.dp)
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(Color.Red)
-                )
-            }
+            AccountIndicators(unreadConversations, hasInvitations = userItem.pendingInvitation > 0)
         }
     }
 
@@ -556,6 +568,34 @@ private fun CurrentUserInfo(currentUser: User, status: StatusDto?, modifier: Mod
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+@Composable
+private fun AccountIndicators(unreadConversations: Int, hasInvitations: Boolean) {
+    if (unreadConversations > 0) {
+        val description = pluralStringResource(
+            R.plurals.nc_conversation_tags_unread_conversations,
+            unreadConversations,
+            unreadConversations
+        )
+        UnreadCountBadge(
+            count = unreadConversations,
+            style = UnreadBadgeStyle.FILLED,
+            modifier = Modifier
+                .padding(end = 16.dp)
+                .clearAndSetSemantics { contentDescription = description }
+        )
+    }
+
+    if (hasInvitations) {
+        Box(
+            modifier = Modifier
+                .padding(end = 16.dp)
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(Color.Red)
+        )
     }
 }
 
