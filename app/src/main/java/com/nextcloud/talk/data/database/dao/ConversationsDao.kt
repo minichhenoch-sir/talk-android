@@ -44,6 +44,23 @@ interface ConversationsDao {
         mutedLevel: ConversationEnums.NotificationLevel = ConversationEnums.NotificationLevel.NEVER
     ): Flow<List<UnreadConversationCount>>
 
+    /**
+     * How many conversations of the account [accountId] other than [openToken] have unread messages, counted like in
+     * [getUnreadConversationCounts].
+     */
+    @Query(
+        """
+        SELECT COUNT(*) FROM Conversations
+        WHERE accountId = :accountId AND token != :openToken
+        AND unreadMessages > 0 AND hasArchived = 0 AND notificationLevel != :mutedLevel
+        """
+    )
+    fun getOtherUnreadConversationCount(
+        accountId: Long,
+        openToken: String,
+        mutedLevel: ConversationEnums.NotificationLevel = ConversationEnums.NotificationLevel.NEVER
+    ): Flow<Int>
+
     @Query("SELECT * FROM Conversations where accountId = :accountId AND token = :token")
     fun getConversationForUser(accountId: Long, token: String): Flow<ConversationEntity?>
 

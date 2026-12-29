@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.nextcloud.talk.data.database.dao.ConversationsDao
+import com.nextcloud.talk.data.user.model.User
 import com.nextcloud.talk.users.UserManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -39,16 +40,25 @@ class AccountsUnreadCounter @Inject constructor(
             .map { counts -> counts.associate { it.accountId to it.conversations } }
             .distinctUntilChanged()
 
+    /** The number of conversations with unread messages of the account [accountId] other than the open one. */
+    fun countBesides(accountId: Long, openToken: String): Flow<Int> =
+        conversationsDao.getOtherUnreadConversationCount(accountId, openToken).distinctUntilChanged()
+
     /**
      * Syncs the conversations of all accounts but [shownAccountId], whose list syncs itself. The periodic background
      * sync is skipped while the app is in the foreground, so their counts would be outdated otherwise. An account is
      * synced at most once per [MIN_SYNC_INTERVAL_MILLIS] and independently of the others, so a server that doesn't
      * answer holds up only its own account.
      */
-    suspend fun syncOtherAccounts(shownAccountId: Long) {
+    suspend fun syncOtherAccounts(shownAccountId: Long) = syncAccounts { it.id != shownAccountId }
+
+    /** Syncs the conversations of the account [accountId] while its list isn't shown, like [syncOtherAccounts]. */
+    suspend fun syncAccount(accountId: Long) = syncAccounts { it.id == accountId }
+
+    private suspend fun syncAccounts(isWanted: (User) -> Boolean) {
         runCatching {
             userManager.getUsersNotScheduledForDeletion()
-                .filter { it.id != shownAccountId && isSyncDue(it.id!!) }
+                .filter { isWanted(it) && isSyncDue(it.id!!) }
                 .filter { conversationsRepository.isPeriodicSyncDue(it) }
                 .forEach { user ->
                     lastSyncs[user.id!!] = elapsedMillis()
@@ -56,7 +66,7 @@ class AccountsUnreadCounter @Inject constructor(
                 }
         }.onFailure { throwable ->
             if (throwable is CancellationException) throw throwable
-            Log.w(TAG, "Could not sync the conversations of the other accounts", throwable)
+            Log.w(TAG, "Could not sync the conversations to count the unread ones", throwable)
         }
     }
 

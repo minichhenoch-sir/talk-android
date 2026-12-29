@@ -107,9 +107,11 @@ import androidx.core.net.toUri
 import androidx.core.os.bundleOf
 import androidx.emoji2.text.EmojiCompat
 import androidx.fragment.app.DialogFragment
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.work.Data
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkInfo
@@ -169,6 +171,7 @@ import com.nextcloud.talk.chat.viewmodels.loadSelected
 import com.nextcloud.talk.conversationinfo.ConversationInfoActivity
 import com.nextcloud.talk.conversationinfo.viewmodel.ConversationInfoViewModel
 import com.nextcloud.talk.conversationlist.ConversationsListActivity
+import com.nextcloud.talk.conversationlist.data.AccountsUnreadCounter
 import com.nextcloud.talk.dagger.modules.assistedViewModels
 import com.nextcloud.talk.data.database.model.SendStatus
 import com.nextcloud.talk.data.network.NetworkMonitor
@@ -282,6 +285,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -327,6 +331,9 @@ class ChatActivity :
 
     @Inject
     lateinit var networkMonitor: NetworkMonitor
+
+    @Inject
+    lateinit var accountsUnreadCounter: AccountsUnreadCounter
 
     @Inject
     lateinit var chatAudioStore: ChatAudioStore
@@ -1779,11 +1786,24 @@ class ChatActivity :
         this.lifecycle.removeObserver(chatViewModel)
     }
 
+    /** Keeps the number of other conversations with unread messages up to date while the chat is shown. */
+    private fun startUnreadSyncLoop() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (isActive) {
+                    accountsUnreadCounter.syncAccount(conversationUserId)
+                    delay(AccountsUnreadCounter.MIN_SYNC_INTERVAL_MILLIS)
+                }
+            }
+        }
+    }
+
     @OptIn(FlowPreview::class)
     @SuppressLint("SetTextI18n", "ResourceAsColor")
     @Suppress("LongMethod")
     private fun initObservers() {
         Log.d(TAG, "initObservers Called")
+        startUnreadSyncLoop()
 
         lifecycleScope.launch {
             chatViewModel.chatMode.collectLatest { mode ->
@@ -2413,6 +2433,9 @@ class ChatActivity :
             val recentThreadItems = remember(recentThreads) {
                 recentThreads.mapNotNull { it.toMenuItem() }.take(MAX_RECENT_THREADS_IN_MENU)
             }
+            val otherUnreadConversations by remember {
+                accountsUnreadCounter.countBesides(conversationUserId, roomToken)
+            }.collectAsStateWithLifecycle(0)
             val canForwardSelection by produceState(
                 false,
                 selectedMessageIds,
@@ -2434,7 +2457,8 @@ class ChatActivity :
                     selectedCount = selectedMessageIds.size,
                     canForwardSelection = canForwardSelection,
                     canDeleteSelection = canDeleteSelection,
-                    recentThreads = recentThreadItems
+                    recentThreads = recentThreadItems,
+                    otherUnreadConversations = otherUnreadConversations
                 ),
                 callbacks = ChatToolbarCallbacks(
                     onSelectionClose = { chatViewModel.messageSelection.clear() },

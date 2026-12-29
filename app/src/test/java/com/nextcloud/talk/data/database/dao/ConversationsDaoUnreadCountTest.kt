@@ -81,6 +81,22 @@ class ConversationsDaoUnreadCountTest {
         }
 
     @Test
+    fun `the open conversation and other accounts are left out of the count shown in a chat`() =
+        runBlocking {
+            saveAccount(
+                1,
+                room(1, "open", unread = 4),
+                room(1, "a", unread = 1),
+                room(1, "b", unread = 1).copy(hasArchived = true),
+                room(1, "c", unread = 1).copy(notificationLevel = NotificationLevel.NEVER),
+                room(1, "d", unread = 0)
+            )
+            saveAccount(2, room(2, "a", unread = 1))
+
+            assertEquals(1, db.conversationsDao().getOtherUnreadConversationCount(1, "open").first())
+        }
+
+    @Test
     fun `an account that is being removed is not counted`() =
         runBlocking {
             saveAccount(1, room(1, "a", unread = 1), isDeleted = true)

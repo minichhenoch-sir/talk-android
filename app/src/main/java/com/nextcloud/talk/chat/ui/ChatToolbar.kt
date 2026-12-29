@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -96,7 +95,7 @@ fun ChatToolbar(state: ChatToolbarState, callbacks: ChatToolbarCallbacks, modifi
                 } else {
                     // in the search, back leaves the search instead of the chat
                     IconButton(onClick = if (state.isSearchMode) callbacks.onSearchClose else callbacks.onNavigateUp) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back_button))
+                        BackIcon(unreadConversations = if (state.isSearchMode) 0 else state.otherUnreadConversations)
                     }
                 }
             },

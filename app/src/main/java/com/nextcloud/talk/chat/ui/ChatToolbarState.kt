@@ -45,6 +45,8 @@ data class ChatToolbarState(
     /** Whether the server capability SILENT_CALL is available (enables long-press on call buttons). */
     val supportsSilentCall: Boolean = false,
     val isClassified: Boolean = false,
+    /** Number of other conversations with unread messages, shown at the back button while > 0. */
+    val otherUnreadConversations: Int = 0,
     /** Number of selected messages; the toolbar shows the selection actions instead of the conversation while > 0. */
     val selectedCount: Int = 0,
     /** Whether every selected message can be forwarded. */

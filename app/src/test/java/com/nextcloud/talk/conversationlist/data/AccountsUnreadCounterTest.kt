@@ -61,6 +61,16 @@ class AccountsUnreadCounterTest {
         }
 
     @Test
+    fun `a single account can be synced`() =
+        runBlocking {
+            counter.syncAccount(1)
+
+            verify(repository).getRooms(eq(shown), eq(false))
+            verify(repository, never()).getRooms(eq(other), any())
+            Unit
+        }
+
+    @Test
     fun `an account is not synced again before the interval has passed`() =
         runBlocking {
             counter.syncOtherAccounts(1)

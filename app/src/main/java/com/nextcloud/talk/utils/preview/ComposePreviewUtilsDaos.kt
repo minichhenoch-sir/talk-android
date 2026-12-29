@@ -321,6 +321,12 @@ class DummyConversationDaoImpl : ConversationsDao {
         mutedLevel: ConversationEnums.NotificationLevel
     ): Flow<List<UnreadConversationCount>> = flowOf()
 
+    override fun getOtherUnreadConversationCount(
+        accountId: Long,
+        openToken: String,
+        mutedLevel: ConversationEnums.NotificationLevel
+    ): Flow<Int> = flowOf()
+
     override fun getConversationForUser(accountId: Long, token: String): Flow<ConversationEntity?> = flowOf()
 
     override suspend fun upsertConversations(accountId: Long, serverItems: List<ConversationEntity>) {
