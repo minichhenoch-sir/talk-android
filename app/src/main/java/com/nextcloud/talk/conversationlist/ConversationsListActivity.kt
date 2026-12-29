@@ -8,6 +8,7 @@ package com.nextcloud.talk.conversationlist
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -1014,7 +1015,14 @@ class ConversationsListActivity : BaseActivity() {
             // a share stays out of the recents, see ShareActivity
             addFlags(source.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
         }
-        startActivity(accountIntent)
+        // the lists are the same screen for different accounts, so the new one fades in over the old one instead of
+        // sliding in like a screen that was navigated to
+        val transition = ActivityOptions.makeCustomAnimation(
+            this,
+            R.anim.account_switch_enter,
+            R.anim.account_switch_exit
+        )
+        startActivity(accountIntent, transition.toBundle())
         finish()
     }
 
