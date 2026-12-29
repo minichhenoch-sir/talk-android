@@ -227,6 +227,7 @@ import com.nextcloud.talk.ui.theme.LocalMessageUtils
 import com.nextcloud.talk.ui.theme.LocalOpenGraphFetcher
 import com.nextcloud.talk.ui.theme.LocalViewThemeUtils
 import com.nextcloud.talk.utils.ApiUtils
+import com.nextcloud.talk.utils.AppTasks
 import com.nextcloud.talk.utils.CapabilitiesUtil
 import com.nextcloud.talk.utils.CapabilitiesUtil.hasSpreedFeatureCapability
 import com.nextcloud.talk.utils.CapabilitiesUtil.retentionOfClassifiedRoom
@@ -264,6 +265,7 @@ import com.nextcloud.talk.utils.keepContentOutOfDisplayCutout
 import com.nextcloud.talk.utils.permissions.PlatformPermissionUtil
 import com.nextcloud.talk.utils.setExpeditedIfSupported
 import com.nextcloud.talk.utils.singletons.ApplicationWideCurrentRoomHolder
+import com.nextcloud.talk.utils.useCloseTransition
 import com.nextcloud.talk.webrtc.Globals
 import com.nextcloud.talk.webrtc.WebSocketConnectionHelper
 import com.nextcloud.talk.webrtc.WebSocketInstance
@@ -544,7 +546,7 @@ class ChatActivity :
     }
 
     private fun navigateUp() {
-        if (backReturnsToCaller || (!openedViaNotification && isChatThread())) {
+        if (backReturnsToCaller || (!openedViaNotification && isChatThread()) || isListOfAccountDirectlyBelow()) {
             onBackPressedCallback.isEnabled = false
             onBackPressedDispatcher.onBackPressed()
         } else {
@@ -552,8 +554,17 @@ class ChatActivity :
                 ConversationsListActivity.createInPlaceAccountSwitchIntent(this, conversationUserId)
             )
             finish()
+            useCloseTransition()
         }
     }
+
+    /**
+     * Whether closing the chat shows the conversation list of its account. The list shows the default account when it
+     * is resumed, so for a chat of another account it has to be started for that account instead.
+     */
+    private fun isListOfAccountDirectlyBelow(): Boolean =
+        defaultAccountProvider.getDefaultUserBlocking()?.id == conversationUserId &&
+            AppTasks.isDirectlyAboveConversationList(this, taskId)
 
     private lateinit var chatMessageInput: ChatMessageInput
 
